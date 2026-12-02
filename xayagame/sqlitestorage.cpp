@@ -385,13 +385,26 @@ SQLiteDatabase::SQLiteDatabase (const std::string& file, const int flags)
   CHECK (db != nullptr);
   LOG (INFO) << "Opened SQLite database successfully: " << file;
 
-  auto stmt = Prepare ("PRAGMA `journal_mode` = WAL");
+  auto stmt = Prepare ("PRAGMA `journal_mode`");
   CHECK (stmt.Step ());
-  const auto mode = stmt.Get<std::string> (0);
+  std::string mode = stmt.Get<std::string> (0);
   CHECK (!stmt.Step ());
+
+  /* If the database is not read-only and not yet in WAL mode, switch to
+     WAL mode.  On a read-only database, we cannot do this, so we have to
+     accept whatever mode it is already.  */
+  const bool readonly = ((flags & SQLITE_OPEN_READONLY) != 0);
+  if (!readonly && mode != "wal")
+    {
+      stmt = Prepare ("PRAGMA `journal_mode` = WAL");
+      CHECK (stmt.Step ());
+      mode = stmt.Get<std::string> (0);
+      CHECK (!stmt.Step ());
+    }
+
   if (mode == "wal")
     {
-      LOG (INFO) << "Set database to WAL mode";
+      LOG (INFO) << "Database is in WAL mode";
       walMode = true;
 
       /* Disable automatic checkpointing.  We handle WAL truncation explicitly
@@ -407,7 +420,7 @@ SQLiteDatabase::SQLiteDatabase (const std::string& file, const int flags)
     }
   else
     {
-      LOG (WARNING) << "Failed to set WAL mode, journaling is " << mode;
+      LOG (WARNING) << "Database is not in WAL mode, journaling is " << mode;
       walMode = false;
     }
 }

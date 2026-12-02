@@ -390,6 +390,29 @@ TEST_F (PersistentSQLiteStorageTests, ClearWithOnDiskFile)
   EXPECT_FALSE (storage.GetUndoData (hash, val));
 }
 
+TEST_F (PersistentSQLiteStorageTests, ReadOnlyRollbackJournal)
+{
+  {
+    SQLiteDatabase writable(file.GetName (),
+                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    writable.Execute (R"(
+      CREATE TABLE `foo` (`bar` INTEGER NOT NULL PRIMARY KEY);
+      INSERT INTO `foo` (`bar`) VALUES (42);
+    )");
+
+    auto stmt = writable.Prepare ("PRAGMA `journal_mode` = DELETE");
+    ASSERT_TRUE (stmt.Step ());
+    EXPECT_EQ (stmt.Get<std::string> (0), "delete");
+    ASSERT_FALSE (stmt.Step ());
+  }
+
+  SQLiteDatabase readonly(file.GetName (), SQLITE_OPEN_READONLY);
+  auto stmt = readonly.PrepareRo ("SELECT `bar` FROM `foo`");
+  ASSERT_TRUE (stmt.Step ());
+  EXPECT_EQ (stmt.Get<int> (0), 42);
+  EXPECT_FALSE (stmt.Step ());
+}
+
 /* ************************************************************************** */
 
 class SQLiteStorageSnapshotTests : public PersistentSQLiteStorageTests
