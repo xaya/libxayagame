@@ -32,6 +32,7 @@ class SQLiteDatabase
 public:
 
   class Statement;
+  class Savepoint;
 
 private:
 
@@ -179,6 +180,13 @@ public:
   {
     return cb (db);
   }
+
+  /**
+   * Returns whether the connection currently has open savepoints or
+   * transactions outstanding.  This is determined from SQLite's autocommit
+   * state and is primarily useful for tests.
+   */
+  bool HasOpenSavepoints () const;
 
   /**
    * Directly runs a particular SQL statement on the database, without
@@ -434,6 +442,54 @@ public:
    * Extracts a byte string as BLOB from a column of the current row.
    */
   std::string GetBlob (int ind) const;
+
+};
+
+/**
+ * RAII helper that owns an SQLite savepoint for its lifetime.  If Commit()
+ * is not called, the destructor rolls back to the savepoint; in either case,
+ * the savepoint is released.  This only affects the guard's own scope and
+ * leaves an enclosing transaction or savepoint untouched.
+ */
+class SQLiteDatabase::Savepoint
+{
+
+private:
+
+  /** The database connection, set to null once finished or moved from.  */
+  SQLiteDatabase* db = nullptr;
+
+  /** The savepoint name, used for rollback and release.  */
+  std::string name;
+
+  /**
+   * Rolls back (if requested) and releases the savepoint, then marks
+   * this instance as finished.
+   */
+  void Finish (bool commit);
+
+public:
+
+  Savepoint (SQLiteDatabase& d, const std::string& n);
+  ~Savepoint ();
+
+  Savepoint (Savepoint&& o);
+
+  /* Move assignment is intentionally deleted.  Unlike Statement (which is
+     just a resource handle), a Savepoint represents an ordered SQL scope.
+     Assigning over an active guard would require rolling back/releasing
+     its existing savepoint, which is only safe in strict LIFO order and
+     can otherwise disturb an enclosing savepoint scope.  */
+  Savepoint& operator= (Savepoint&&) = delete;
+
+  Savepoint (const Savepoint&) = delete;
+  void operator= (const Savepoint&) = delete;
+
+  /**
+   * Releases the savepoint and marks it as committed, so that the
+   * destructor will not roll it back.
+   */
+  void Commit ();
 
 };
 

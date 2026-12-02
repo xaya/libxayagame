@@ -40,9 +40,9 @@ SQLiteProcessor::~SQLiteProcessor ()
 void
 SQLiteProcessor::StoreResult (SQLiteDatabase& db)
 {
-  db.Prepare ("SAVEPOINT `xayagame-processor`").Execute ();
+  SQLiteDatabase::Savepoint sp(db, "xayagame-processor");
   Store (db);
-  db.Prepare ("RELEASE `xayagame-processor`").Execute ();
+  sp.Commit ();
 }
 
 void

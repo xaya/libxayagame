@@ -327,6 +327,46 @@ SQLiteDatabase::QueryOnlyGuard::~QueryOnlyGuard ()
 
 /* ************************************************************************** */
 
+SQLiteDatabase::Savepoint::Savepoint (SQLiteDatabase& d, const std::string& n)
+  : db(&d), name(n)
+{
+  db->Prepare ("SAVEPOINT `" + name + "`").Execute ();
+}
+
+SQLiteDatabase::Savepoint::Savepoint (Savepoint&& o)
+  : db(o.db), name(std::move (o.name))
+{
+  o.db = nullptr;
+}
+
+SQLiteDatabase::Savepoint::~Savepoint ()
+{
+  Finish (false);
+}
+
+void
+SQLiteDatabase::Savepoint::Finish (const bool commit)
+{
+  if (db == nullptr)
+    return;
+
+  if (!commit)
+    db->Prepare ("ROLLBACK TO `" + name + "`").Execute ();
+  db->Prepare ("RELEASE `" + name + "`").Execute ();
+
+  db = nullptr;
+}
+
+void
+SQLiteDatabase::Savepoint::Commit ()
+{
+  CHECK (db != nullptr)
+      << "Savepoint has already been committed or moved from";
+  Finish (true);
+}
+
+/* ************************************************************************** */
+
 namespace
 {
 
@@ -541,6 +581,17 @@ ExpectNoResult (void* data, int columns, char** strs, char** names)
 }
 
 } // anonymous namespace
+
+bool
+SQLiteDatabase::HasOpenSavepoints () const
+{
+  CHECK (db != nullptr);
+
+  return ReadDatabase ([] (sqlite3* h)
+    {
+      return sqlite3_get_autocommit (h) == 0;
+    });
+}
 
 void
 SQLiteDatabase::Execute (const std::string& sql)

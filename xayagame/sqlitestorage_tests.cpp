@@ -17,6 +17,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 DECLARE_int32 (xaya_sqlite_wal_truncate_ms);
@@ -275,6 +276,124 @@ TEST_F (SQLiteStatementTests, ConcurrentStatementUse)
 
   const auto after = Clock::now ();
   CHECK (after - before < 2 * waitTime);
+}
+
+/* ************************************************************************** */
+
+class SQLiteSavepointTests : public testing::Test
+{
+
+protected:
+
+  SQLiteDatabase db;
+
+  SQLiteSavepointTests ()
+    : db("foo", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_MEMORY)
+  {
+    db.Execute (R"(
+      CREATE TABLE `test`
+        (`value` INTEGER PRIMARY KEY);
+    )");
+  }
+
+  ~SQLiteSavepointTests ()
+  {
+    /* At the end of the test, we never want a savepoint retained.  */
+    EXPECT_FALSE (db.HasOpenSavepoints ());
+  }
+
+  /**
+   * Checks whether the test table contains the given value.
+   */
+  bool
+  HasValue (const int64_t value)
+  {
+    auto stmt = db.Prepare (R"(
+      SELECT COUNT(*)
+        FROM `test`
+        WHERE `value` = ?1
+    )");
+    stmt.Bind (1, value);
+    CHECK (stmt.Step ());
+    const bool res = stmt.Get<int64_t> (0) > 0;
+    CHECK (!stmt.Step ());
+
+    return res;
+  }
+
+};
+
+TEST_F (SQLiteSavepointTests, RollbackAndRelease)
+{
+  {
+    SQLiteDatabase::Savepoint sp(db, "foo");
+    db.Execute (R"(
+      INSERT INTO `test` (`value`) VALUES (1)
+    )");
+    EXPECT_TRUE (db.HasOpenSavepoints ());
+  }
+
+  EXPECT_FALSE (HasValue (1));
+}
+
+TEST_F (SQLiteSavepointTests, Commit)
+{
+  {
+    SQLiteDatabase::Savepoint sp(db, "foo");
+    db.Execute (R"(
+      INSERT INTO `test` (`value`) VALUES (2)
+    )");
+    sp.Commit ();
+    EXPECT_FALSE (db.HasOpenSavepoints ());
+  }
+
+  EXPECT_TRUE (HasValue (2));
+}
+
+TEST_F (SQLiteSavepointTests, MoveConstruction)
+{
+  {
+    SQLiteDatabase::Savepoint sp(db, "foo");
+    db.Execute (R"(
+      INSERT INTO `test` (`value`) VALUES (3)
+    )");
+
+    SQLiteDatabase::Savepoint moved(std::move (sp));
+    moved.Commit ();
+    EXPECT_FALSE (db.HasOpenSavepoints ());
+  }
+
+  EXPECT_TRUE (HasValue (3));
+}
+
+TEST_F (SQLiteSavepointTests, PreservesOuterTransaction)
+{
+  {
+    SQLiteDatabase::Savepoint outer(db, "outer");
+    db.Execute (R"(
+      INSERT INTO `test` (`value`) VALUES (10)
+    )");
+
+    try
+      {
+        SQLiteDatabase::Savepoint inner(db, "inner");
+        db.Execute (R"(
+          INSERT INTO `test` (`value`) VALUES (11)
+        )");
+        throw std::runtime_error ("fail inner savepoint");
+      }
+    catch (const std::runtime_error&)
+      {}
+
+    EXPECT_TRUE (db.HasOpenSavepoints ());
+    EXPECT_TRUE (HasValue (10));
+    EXPECT_FALSE (HasValue (11));
+
+    outer.Commit ();
+  }
+
+  EXPECT_TRUE (HasValue (10));
+  EXPECT_FALSE (HasValue (11));
 }
 
 /* ************************************************************************** */

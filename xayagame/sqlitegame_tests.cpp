@@ -503,6 +503,10 @@ TEST_F (StateInitialisationTests, ErrorHandling)
   rules.SetShouldFail (true);
   ASSERT_THROW (InitialiseState (game, rules), Failure);
 
+  /* A failed initialisation must roll back and release its savepoint, so
+     that the connection is left in a clean state for a later retry.  */
+  EXPECT_FALSE (rules.GetDatabaseForTesting ().HasOpenSavepoints ());
+
   rules.SetShouldFail (false);
   InitialiseState (game, rules);
   ExpectState ({{"domob", "hello world"}, {"foo", "bar"}});

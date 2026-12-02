@@ -381,7 +381,7 @@ SQLiteGame::Storage::InitialiseGame ()
     }
 
   LOG (INFO) << "Setting initial state in the DB";
-  db.Prepare ("SAVEPOINT `xayagame-stateinit`").Execute ();
+  SQLiteDatabase::Savepoint sp(db, "xayagame-stateinit");
   try
     {
       ActiveAutoIds ids(game);
@@ -390,13 +390,12 @@ SQLiteGame::Storage::InitialiseGame ()
         UPDATE `xayagame_gamevars`
           SET `gamestate_initialised` = 1
       )").Execute ();
-      db.Prepare ("RELEASE `xayagame-stateinit`").Execute ();
+      sp.Commit ();
       LOG (INFO) << "Initialised the DB state successfully";
     }
   catch (...)
     {
       LOG (ERROR) << "Initialising state failed, rolling back the DB change";
-      db.Prepare ("ROLLBACK TO `xayagame-stateinit`").Execute ();
       throw;
     }
 }

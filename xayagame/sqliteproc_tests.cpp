@@ -15,6 +15,7 @@
 #include <chrono>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 namespace xaya
@@ -71,6 +72,9 @@ private:
    */
   bool writeOnRead = false;
 
+  /** If true, Store() throws after writing its result.  */
+  bool failOnStore = false;
+
 protected:
 
   void
@@ -107,6 +111,9 @@ protected:
     stmt.Bind (1, block);
     stmt.Bind (2, value);
     stmt.Execute ();
+
+    if (failOnStore)
+      throw std::runtime_error ("failing Store as requested");
   }
 
 public:
@@ -143,6 +150,15 @@ public:
   SetWriteOnRead (const bool v)
   {
     writeOnRead = v;
+  }
+
+  /**
+   * Configures whether Store() should throw after writing its result.
+   */
+  void
+  SetFailOnStore (const bool v)
+  {
+    failOnStore = v;
   }
 
 };
@@ -284,6 +300,45 @@ TEST_F (SQLiteProcTests, ComputeGuardRestored)
   SetValue ("after");
   proc.Finish (db);
   ExpectValues ({{"zero", "initial"}});
+}
+
+TEST_F (SQLiteProcTests, StoreFailureRollsBackSavepoint)
+{
+  proc.SetInterval (1);
+  proc.SetFailOnStore (true);
+
+  ASSERT_THROW (Process (BlockData (0, "zero"), false),
+                std::runtime_error);
+
+  EXPECT_FALSE (db.HasOpenSavepoints ());
+  ExpectValues ({});
+}
+
+TEST_F (SQLiteProcTests, StoreFailurePreservesOuterTransaction)
+{
+  proc.SetInterval (1);
+  proc.SetFailOnStore (true);
+
+  db.Execute ("SAVEPOINT `outer`");
+  SetValue ("outer");
+
+  ASSERT_THROW (Process (BlockData (0, "zero"), false),
+                std::runtime_error);
+  EXPECT_TRUE (db.HasOpenSavepoints ());
+
+  /* The outer transaction must still be usable after the failed Store.  */
+  SetValue ("after");
+  db.Execute ("RELEASE `outer`");
+
+  EXPECT_FALSE (db.HasOpenSavepoints ());
+  ExpectValues ({});
+
+  auto stmt = db.PrepareRo (R"(
+    SELECT `text` FROM `onerow`
+  )");
+  ASSERT_TRUE (stmt.Step ());
+  EXPECT_EQ (stmt.Get<std::string> (0), "after");
+  ASSERT_FALSE (stmt.Step ());
 }
 
 TEST_F (SQLiteProcTests, WorksAsyncOnSnapshot)
