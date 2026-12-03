@@ -296,10 +296,12 @@ ZmqSubscriber::SetUpSockets ()
 {
   CHECK (sockets.empty ());
 
+  std::vector<std::unique_ptr<zmq::socket_t>> newSockets;
+
   auto socket = std::make_unique<zmq::socket_t> (ctx, ZMQ_SUB);
   socket->connect (addrBlocks.c_str ());
   zmq::socket_t* const socketBlocks = socket.get ();
-  sockets.push_back (std::move (socket));
+  newSockets.push_back (std::move (socket));
   for (const auto& entry : listeners)
     for (const std::string cmd : {"game-block-attach", "game-block-detach"})
       {
@@ -319,7 +321,7 @@ ZmqSubscriber::SetUpSockets ()
           socket = std::make_unique<zmq::socket_t> (ctx, ZMQ_SUB);
           socket->connect (addrPending.c_str ());
           socketPending = socket.get ();
-          sockets.push_back (std::move (socket));
+          newSockets.push_back (std::move (socket));
         }
 
       for (const auto& entry : listeners)
@@ -330,6 +332,8 @@ ZmqSubscriber::SetUpSockets ()
     }
   else
     LOG (INFO) << "Not subscribing to pending moves";
+
+  sockets = std::move (newSockets);
 }
 
 void

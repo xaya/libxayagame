@@ -170,6 +170,24 @@ protected:
     zmq.sockets.clear ();
   }
 
+  static void
+  SetUpSockets (ZmqSubscriber& zmq)
+  {
+    zmq.SetUpSockets ();
+  }
+
+  static bool
+  HasSockets (const ZmqSubscriber& zmq)
+  {
+    return !zmq.sockets.empty ();
+  }
+
+  static void
+  ClearSockets (ZmqSubscriber& zmq)
+  {
+    zmq.sockets.clear ();
+  }
+
 };
 
 namespace
@@ -254,6 +272,29 @@ TEST_F (BasicZmqSubscriberTests, StopWithoutStart)
 {
   ZmqSubscriber zmq;
   /* Stop is safe to call even if not started, and does nothing.  */
+  zmq.Stop ();
+}
+
+TEST_F (BasicZmqSubscriberTests, FailedSetUpSocketsIsAtomic)
+{
+  ZmqSubscriber zmq;
+  zmq.SetEndpoint (IPC_ENDPOINT);
+  zmq.SetEndpointForPending ("invalid://endpoint");
+  zmq.AddListener (GAME_ID, &mockListener);
+
+  EXPECT_THROW (SetUpSockets (zmq), zmq::error_t);
+  ASSERT_FALSE (zmq.IsRunning ());
+
+  /* Clear any partial state so that a regression does not abort in the
+     destructor, but verify that there actually was none.  */
+  const bool socketsEmpty = !HasSockets (zmq);
+  ClearSockets (zmq);
+  EXPECT_TRUE (socketsEmpty);
+
+  /* The failed attempt must not prevent a clean start afterwards.  */
+  zmq.SetEndpointForPending ("");
+  zmq.Start ();
+  ASSERT_TRUE (zmq.IsRunning ());
   zmq.Stop ();
 }
 
