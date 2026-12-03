@@ -707,6 +707,17 @@ Game::SetPendingMoveProcessor (PendingMoveProcessor& p)
 
   if (chain != Chain::UNKNOWN)
     pending->InitialiseGameContext (chain, gameId, rpcProvider);
+
+  UpdatePendingEndpoint ();
+}
+
+void
+Game::UpdatePendingEndpoint ()
+{
+  if (pending == nullptr)
+    zmq.SetEndpointForPending ("");
+  else
+    zmq.SetEndpointForPending (pendingZmqEndpoint);
 }
 
 void
@@ -773,6 +784,7 @@ Game::DetectZmqEndpoint ()
   VLOG (1) << "Configured ZMQ notifications:\n" << notifications;
 
   bool foundBlocks = false;
+  std::string detectedPending;
   for (const auto& val : notifications)
     {
       const auto& typeVal = val["type"];
@@ -795,10 +807,16 @@ Game::DetectZmqEndpoint ()
       if (type == "pubgamepending")
         {
           LOG (INFO) << "Detected ZMQ pending endpoint: " << address;
-          zmq.SetEndpointForPending (address);
+          detectedPending = address;
           continue;
         }
     }
+
+  {
+    std::lock_guard<std::mutex> lock(mut);
+    pendingZmqEndpoint = detectedPending;
+    UpdatePendingEndpoint ();
+  }
 
   if (foundBlocks)
     return true;
@@ -1208,13 +1226,14 @@ Game::UntrackGame ()
 void
 Game::ConnectToZmq ()
 {
-  if (pending == nullptr)
-    {
+  {
+    std::lock_guard<std::mutex> lock(mut);
+    if (pending == nullptr)
       LOG (WARNING)
           << "No PendingMoveProcessor has been set, disabling pending moves"
              " in the ZMQ subscriber";
-      zmq.SetEndpointForPending ("");
-    }
+    UpdatePendingEndpoint ();
+  }
 
   TrackGame ();
   zmq.Start ();
