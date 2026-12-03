@@ -36,6 +36,7 @@ ZmqSubscriber::SetEndpointForPending (const std::string& address)
 {
   CHECK (!IsRunning ());
   addrPending = address;
+  pendingEnabled = !address.empty ();
 }
 
 void

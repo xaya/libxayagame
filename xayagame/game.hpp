@@ -226,6 +226,14 @@ private:
   PendingMoveProcessor* pending = nullptr;
 
   /**
+   * The pending-move ZMQ endpoint detected from the daemon, if any.  This is
+   * only published to the ZMQ subscriber if a pending-move processor is set.
+   *
+   * Guarded by mut.
+   */
+  std::string pendingZmqEndpoint;
+
+  /**
    * Version number of the "current" pending state.  This number is incremented
    * whenever the pending state may have changed, and is used to identify
    * known states with WaitForPendingChange.
@@ -364,6 +372,13 @@ private:
    * while the GSP is supposed to be running.
    */
   void ProbeAndFixConnection ();
+
+  /**
+   * Publishes the detected pending endpoint to the ZMQ subscriber depending
+   * on whether a pending-move processor is set.  Expects the caller to hold
+   * the mut lock.
+   */
+  void UpdatePendingEndpoint ();
 
   /**
    * Connects the GSP daemon to the ZMQ server and initialises everything

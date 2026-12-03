@@ -91,6 +91,12 @@ private:
   std::string addrBlocks;
   /** The ZMQ endpoint to connect to for pending moves.  */
   std::string addrPending;
+  /**
+   * Whether pending-move notifications are enabled.  This is kept separately
+   * from addrPending so that it can be read concurrently with endpoint
+   * publication.
+   */
+  std::atomic<bool> pendingEnabled{false};
 
   /** The ZMQ context that is used by the this instance.  */
   zmq::context_t ctx;
@@ -204,7 +210,7 @@ public:
   bool
   IsPendingEnabled () const
   {
-    return !addrPending.empty ();
+    return pendingEnabled;
   }
 
   /**

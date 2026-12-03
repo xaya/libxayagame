@@ -610,12 +610,74 @@ TEST_F (DetectZmqEndpointTests, BlocksAndPending)
   EXPECT_CALL (*mockXayaServer, getzmqnotifications ())
       .WillOnce (Return (notifications));
 
+  TestPendingMoves proc;
+
   Game g(GAME_ID);
   mockXayaServer->SetBestBlock (0, BlockHash (0));
   ConnectToMockRpc (g);
+  g.SetPendingMoveProcessor (proc);
   ASSERT_TRUE (g.DetectZmqEndpoint ());
   EXPECT_EQ (GetZmqEndpoint (g), "address blocks");
   EXPECT_EQ (GetZmqEndpointPending (g), "address pending");
+}
+
+TEST_F (DetectZmqEndpointTests, PendingNeedsProcessor)
+{
+  const Json::Value notifications = ParseJson (R"(
+    [
+      {"type": "pubgameblocks", "address": "address blocks"},
+      {"type": "pubgamepending", "address": "address pending"}
+    ]
+  )");
+
+  EXPECT_CALL (*mockXayaServer, getzmqnotifications ())
+      .WillOnce (Return (notifications));
+
+  TestPendingMoves proc;
+
+  Game g(GAME_ID);
+  mockXayaServer->SetBestBlock (0, BlockHash (0));
+  ConnectToMockRpc (g);
+
+  ASSERT_TRUE (g.DetectZmqEndpoint ());
+  EXPECT_EQ (GetZmqEndpoint (g), "address blocks");
+  ASSERT_EQ (GetZmqEndpointPending (g), "");
+  EXPECT_THROW (g.GetPendingJsonState (), jsonrpc::JsonRpcException);
+
+  g.SetPendingMoveProcessor (proc);
+  EXPECT_EQ (GetZmqEndpointPending (g), "address pending");
+}
+
+TEST_F (DetectZmqEndpointTests, PendingRemovedOnRedetect)
+{
+  const Json::Value withPending = ParseJson (R"(
+    [
+      {"type": "pubgameblocks", "address": "address blocks"},
+      {"type": "pubgamepending", "address": "address pending"}
+    ]
+  )");
+  const Json::Value withoutPending = ParseJson (R"(
+    [
+      {"type": "pubgameblocks", "address": "address blocks"}
+    ]
+  )");
+
+  EXPECT_CALL (*mockXayaServer, getzmqnotifications ())
+      .WillOnce (Return (withPending))
+      .WillOnce (Return (withoutPending));
+
+  TestPendingMoves proc;
+
+  Game g(GAME_ID);
+  mockXayaServer->SetBestBlock (0, BlockHash (0));
+  ConnectToMockRpc (g);
+  g.SetPendingMoveProcessor (proc);
+
+  ASSERT_TRUE (g.DetectZmqEndpoint ());
+  ASSERT_EQ (GetZmqEndpointPending (g), "address pending");
+
+  ASSERT_TRUE (g.DetectZmqEndpoint ());
+  EXPECT_EQ (GetZmqEndpointPending (g), "");
 }
 
 TEST_F (DetectZmqEndpointTests, NotSet)
