@@ -322,6 +322,32 @@ TEST_F (TransactionManagerTests, CommitFails)
     }
 }
 
+TEST_F (TransactionManagerTests, DestructorCommitFailureDoesNotThrow)
+{
+  CommittingFailsStorage fallibleStorage;
+
+  {
+    InSequence dummy;
+    EXPECT_CALL (fallibleStorage, BeginTransactionMock ());
+    EXPECT_CALL (coproc, BeginTransaction ());
+    EXPECT_CALL (coproc, CommitTransaction ());
+    EXPECT_CALL (fallibleStorage, CommitTransactionMock ());
+    EXPECT_CALL (fallibleStorage, RollbackTransactionMock ());
+
+    TransactionManager m;
+    m.SetStorage (fallibleStorage);
+    m.SetCoprocessor (cobatch);
+    m.SetBatchSize (10);
+
+    m.BeginTransaction ();
+    m.CommitTransaction ();
+  }
+
+  /* The local manager's destructor flushes the pending batch.  Its commit
+     fails, but the destructor catches the failure, rolls back, and does not
+     let the exception escape.  */
+}
+
 using TryAbortTransactionTests = TransactionManagerTests;
 
 TEST_F (TryAbortTransactionTests, NoActiveTransaction)
@@ -397,6 +423,40 @@ TEST_F (SetBatchSizeTests, TriggersFlush)
 
   /* Create a rollback now, which would "cancel" the previous commit in
      case the flush wouldn't have been performed.  */
+  tm.BeginTransaction ();
+  tm.RollbackTransaction ();
+}
+
+TEST_F (SetBatchSizeTests, FailedFlushReconciles)
+{
+  CommittingFailsStorage fallibleStorage;
+
+  {
+    InSequence dummy;
+
+    EXPECT_CALL (fallibleStorage, BeginTransactionMock ());
+    EXPECT_CALL (coproc, BeginTransaction ());
+    EXPECT_CALL (coproc, CommitTransaction ());
+    EXPECT_CALL (fallibleStorage, CommitTransactionMock ());
+    EXPECT_CALL (fallibleStorage, RollbackTransactionMock ());
+
+    EXPECT_CALL (fallibleStorage, BeginTransactionMock ());
+    EXPECT_CALL (coproc, BeginTransaction ());
+    EXPECT_CALL (fallibleStorage, RollbackTransactionMock ());
+    EXPECT_CALL (coproc, AbortTransaction ());
+  }
+
+  tm.SetStorage (fallibleStorage);
+  tm.SetBatchSize (10);
+
+  tm.BeginTransaction ();
+  tm.CommitTransaction ();
+
+  /* Setting the batch size to one triggers a flush, which fails.  The
+     manager must roll back the batch and rethrow the original failure.  */
+  EXPECT_THROW (tm.SetBatchSize (1), CommittingFailsStorage::Failure);
+
+  /* The next transaction must work on the reconciled manager.  */
   tm.BeginTransaction ();
   tm.RollbackTransaction ();
 }

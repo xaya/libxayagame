@@ -425,9 +425,11 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
   /* If UpdateStateForAttach failed to attach the block, then hash might
      not actually correspond to the current game state.  But in that case,
      needReinit is true, and then ReinitialiseState() below will ensure that
-     we fix everything "from scratch", no matter what we do now.  */
+     we fix everything "from scratch", no matter what we do now.  Likewise,
+     reaching the target block is handled through ReinitialiseState, so that
+     any pending batch is flushed before we report AT_TARGET.  */
   if (hash == targetBlock)
-    state = State::AT_TARGET;
+    needReinit = true;
 
   if (needReinit)
     ReinitialiseState ();
@@ -539,9 +541,11 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
   /* If UpdateStateForDetach failed to attach the block, then parent might
      not actually correspond to the current game state.  But in that case,
      needReinit is true, and then ReinitialiseState() below will ensure that
-     we fix everything "from scratch", no matter what we do now.  */
+     we fix everything "from scratch", no matter what we do now.  Likewise,
+     reaching the target block is handled through ReinitialiseState, so that
+     any pending batch is flushed before we report AT_TARGET.  */
   if (parent == targetBlock)
-    state = State::AT_TARGET;
+    needReinit = true;
 
   if (needReinit)
     ReinitialiseState ();
@@ -1326,10 +1330,12 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
 {
   CHECK (state == State::OUT_OF_SYNC);
 
-  /* If we are at the desired target, then nothing is to be done.  */
+  /* If we are at the desired target, flush any pending batch before reporting
+     it, so that the target state is actually persisted.  */
   if (currentHash == targetBlock)
     {
       LOG (INFO) << "Game state matches sync target";
+      transactionManager.FlushPending ();
       state = State::AT_TARGET;
       transactionManager.SetBatchSize (1);
       return;
@@ -1343,6 +1349,7 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
       if (daemonBestHash == currentHash)
         {
           LOG (INFO) << "Game state matches current tip, we are up-to-date";
+          transactionManager.FlushPending ();
           state = State::UP_TO_DATE;
           transactionManager.SetBatchSize (1);
           return;

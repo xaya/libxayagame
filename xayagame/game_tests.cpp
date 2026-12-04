@@ -5,6 +5,7 @@
 #include "game.hpp"
 
 #include "gamelogic.hpp"
+#include "sqlitestorage.hpp"
 
 #include "testutils.hpp"
 
@@ -2295,6 +2296,135 @@ TEST_F (TargetBlockTests, ReinitFailureWhileSetting)
   AttachBlock (g, BlockHash (12), Moves ("a2"));
   EXPECT_EQ (GetState (g), State::AT_TARGET);
   ExpectGameState (BlockHash (12), "a2b1");
+}
+
+/**
+ * SQLite storage that can be made to fail a commit once.  The failure is
+ * thrown before the transaction is actually closed, so that the transaction
+ * manager can roll it back as after a real commit failure.
+ */
+class FailOnCommitSQLiteStorage : public SQLiteStorage
+{
+
+private:
+
+  /** Whether the next commit should fail.  */
+  bool failNextCommit = false;
+
+public:
+
+  using SQLiteStorage::SQLiteStorage;
+
+  class Failure : public std::runtime_error
+  {
+
+  public:
+
+    Failure ()
+      : std::runtime_error ("failing commit")
+    {}
+
+  };
+
+  void
+  SetFailNextCommit (const bool val)
+  {
+    failNextCommit = val;
+  }
+
+  void
+  CommitTransaction () override
+  {
+    if (failNextCommit)
+      {
+        failNextCommit = false;
+        throw Failure ();
+      }
+
+    SQLiteStorage::CommitTransaction ();
+  }
+
+};
+
+class TargetBlockSQLiteTests : public SyncingTests
+{
+
+protected:
+
+  TempFileName file;
+
+};
+
+TEST_F (TargetBlockSQLiteTests, FailedFlushRollsBackAndReplays)
+{
+  FailOnCommitSQLiteStorage sqliteStorage(file.GetName ());
+  TestGame localRules;
+  Game game(GAME_ID);
+
+  mockXayaServer->SetBestBlock (GAME_GENESIS_HEIGHT,
+                                TestGame::GenesisBlockHash ());
+  ConnectToMockRpc (game);
+  game.SetStorage (sqliteStorage);
+  game.SetGameLogic (localRules);
+
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+
+  mockXayaServer->SetBestBlock (12, BlockHash (12));
+  EXPECT_CALL (*mockXayaServer, game_sendupdates (GAME_GENESIS_HASH, GAME_ID))
+      .WillOnce (Return (SendupdatesResponse (BlockHash (12), "first")));
+
+  game.SetTargetBlock (BlockHash (12));
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  CallBlockAttach (game, "first", TestGame::GenesisBlockHash (),
+                   BlockHash (11), 11, Moves ("a0b1"), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  sqliteStorage.SetFailNextCommit (true);
+  EXPECT_THROW (CallBlockAttach (game, "first", BlockHash (11),
+                                 BlockHash (12), 12, Moves ("a2"),
+                                 NO_SEQ_MISMATCH),
+                FailOnCommitSQLiteStorage::Failure);
+
+  /* The failed flush must not report the target as reached.  */
+  EXPECT_EQ (GetState (game), State::CATCHING_UP);
+
+  /* A separate reader sees the rollback of the entire batch, which started
+     at the genesis block.  */
+  {
+    SQLiteStorage reader(file.GetName ());
+    reader.Initialise ();
+
+    uint256 hash;
+    ASSERT_TRUE (reader.GetCurrentBlockHash (hash));
+    EXPECT_EQ (hash, TestGame::GenesisBlockHash ());
+    EXPECT_EQ (reader.GetCurrentGameState (), "");
+  }
+
+  /* Replay the blocks from the reconciled committed state.  */
+  EXPECT_CALL (*mockXayaServer, game_sendupdates (GAME_GENESIS_HASH, GAME_ID))
+      .WillOnce (Return (SendupdatesResponse (BlockHash (12), "retry")));
+
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  CallBlockAttach (game, "retry", TestGame::GenesisBlockHash (),
+                   BlockHash (11), 11, Moves ("a0b1"), NO_SEQ_MISMATCH);
+  CallBlockAttach (game, "retry", BlockHash (11), BlockHash (12), 12,
+                   Moves ("a2"), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::AT_TARGET);
+
+  /* Another separate reader sees the successfully committed target.  */
+  {
+    SQLiteStorage reader(file.GetName ());
+    reader.Initialise ();
+
+    uint256 hash;
+    ASSERT_TRUE (reader.GetCurrentBlockHash (hash));
+    EXPECT_EQ (hash, BlockHash (12));
+    EXPECT_EQ (reader.GetCurrentGameState (), "a2b1");
+  }
 }
 
 /* ************************************************************************** */
