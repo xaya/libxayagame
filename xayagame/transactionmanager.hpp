@@ -1,4 +1,4 @@
-// Copyright (C) 2018-2024 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -92,6 +92,16 @@ public:
    * transactions, then the batch may be committed right away.
    */
   void SetBatchSize (unsigned sz);
+
+  /**
+   * Commits all currently batched transactions immediately.  This must not be
+   * called while a transaction on the manager is ongoing.
+   *
+   * If the commit fails, the pending batch is rolled back so that the manager
+   * is left in a clean state for future transactions, and the original
+   * exception is rethrown.
+   */
+  void FlushPending ();
 
   /**
    * Starts a new transaction on the manager.  Depending on batching

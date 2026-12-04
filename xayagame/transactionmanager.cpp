@@ -1,10 +1,12 @@
-// Copyright (C) 2018 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "transactionmanager.hpp"
 
 #include <glog/logging.h>
+
+#include <exception>
 
 namespace xaya
 {
@@ -19,7 +21,21 @@ TransactionManager::~TransactionManager ()
      itself is destroyed (together with Game).  */
   CHECK (!inTransaction);
 
-  Flush ();
+  try
+    {
+      FlushPending ();
+    }
+  catch (const std::exception& exc)
+    {
+      LOG (ERROR)
+          << "Failed to flush pending transactions during destruction: "
+          << exc.what ();
+    }
+  catch (...)
+    {
+      LOG (ERROR)
+          << "Failed to flush pending transactions during destruction";
+    }
 }
 
 void
@@ -58,16 +74,60 @@ TransactionManager::Flush ()
 }
 
 void
+TransactionManager::FlushPending ()
+{
+  CHECK (!inTransaction);
+
+  /* A previous explicit flush may have failed before it could clean up.  Make
+     sure that the old state is gone before attempting a new flush.  */
+  if (commitFailed)
+    {
+      LOG (WARNING)
+          << "Previous flush failed, aborting the pending batch"
+             " before retrying";
+      TryAbortTransaction ();
+    }
+
+  try
+    {
+      Flush ();
+    }
+  catch (...)
+    {
+      const auto failure = std::current_exception ();
+
+      LOG (ERROR)
+          << "Flushing pending batched transactions failed, rolling back";
+      try
+        {
+          TryAbortTransaction ();
+        }
+      catch (const std::exception& exc)
+        {
+          LOG (ERROR)
+              << "Rolling back the pending batch failed: " << exc.what ();
+        }
+      catch (...)
+        {
+          LOG (ERROR)
+              << "Rolling back the pending batch failed with unknown exception";
+        }
+
+      std::rethrow_exception (failure);
+    }
+}
+
+void
 TransactionManager::SetStorage (StorageInterface& s)
 {
-  Flush ();
+  FlushPending ();
   storage = &s;
 }
 
 void
 TransactionManager::SetCoprocessor (CoprocessorBatch& c)
 {
-  Flush ();
+  FlushPending ();
   coproc = &c;
 }
 
@@ -86,7 +146,7 @@ TransactionManager::SetBatchSize (const unsigned sz)
       if (inTransaction)
         LOG (INFO) << "There is a pending transaction, not committing";
       else
-        Flush ();
+        FlushPending ();
     }
 }
 
