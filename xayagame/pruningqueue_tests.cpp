@@ -1,4 +1,4 @@
-// Copyright (C) 2018-2019 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -122,7 +122,9 @@ protected:
   }
 
   /**
-   * Detaches k blocks from the queue and nextHeight.
+   * Detaches k blocks from the queue and nextHeight.  Note that this does
+   * not verify the returned hashes, because it is also used in situations
+   * where the queue is detached "beyond" its content on purpose.
    */
   void
   DetachBlocks (PruningQueue& q, const unsigned k)
@@ -185,6 +187,18 @@ TEST_F (PruningQueueTests, DetachingDuringOperation)
 
   AttachBlocks (queue, 1);
   AssertFirstNonPruned (41);
+}
+
+TEST_F (PruningQueueTests, DetachReturnsAndEmptyQueue)
+{
+  PruningQueue queue(storage, transactionManager, 10);
+
+  EXPECT_EQ (queue.DetachBlock (), std::nullopt);
+
+  AttachBlocks (queue, 2);
+  EXPECT_EQ (queue.DetachBlock (), std::optional<uint256> (BlockHash (1)));
+  EXPECT_EQ (queue.DetachBlock (), std::optional<uint256> (BlockHash (0)));
+  EXPECT_EQ (queue.DetachBlock (), std::nullopt);
 }
 
 TEST_F (PruningQueueTests, Reset)

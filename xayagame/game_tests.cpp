@@ -2993,6 +2993,104 @@ TEST_F (PruningTests, MissedZmq)
   AssertNotPruned (BlockHash (11));
 }
 
+TEST_F (PruningTests, RejectedAttach)
+{
+  AttachBlock (g, BlockHash (11), Moves ("a0b1"));
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (11), "a0b1");
+  AssertIsPruned (TestGame::GenesisBlockHash ());
+  AssertNotPruned (BlockHash (11));
+
+  /* An attach whose parent doesn't match the current state is not accepted,
+     so the pruning queue must not be updated (which would otherwise prune
+     the undo data of the block we are keeping).  */
+  mockXayaServer->SetBestBlock (11, BlockHash (11));
+  CallBlockAttach (g, "", BlockHash (12), BlockHash (13), 13,
+                   Moves (""), NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (11), "a0b1");
+  AssertNotPruned (BlockHash (11));
+}
+
+TEST_F (PruningTests, RejectedDetach)
+{
+  /* Keep two blocks so that the queue has more than one entry, which makes
+     a wrong pop show up in the pruning behaviour.  */
+  g.EnablePruning (2);
+
+  AttachBlock (g, BlockHash (11), Moves ("a0b1"));
+  AttachBlock (g, BlockHash (12), Moves ("a2c3"));
+  AttachBlock (g, BlockHash (13), Moves (""));
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (13), "a2b1c3");
+  AssertIsPruned (BlockHash (11));
+  AssertNotPruned (BlockHash (12));
+  AssertNotPruned (BlockHash (13));
+
+  /* A detach that doesn't match the current state is not accepted, so the
+     pruning queue must not be updated.  */
+  mockXayaServer->SetBestBlock (13, BlockHash (13));
+  CallBlockDetach (g, "", BlockHash (12), BlockHash (11), 11,
+                   NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (13), "a2b1c3");
+  AssertNotPruned (BlockHash (12));
+  AssertNotPruned (BlockHash (13));
+
+  /* Detaching the current tip still works, and verifies that the pruning
+     queue detaches the right hash.  */
+  CallBlockDetach (g, "", BlockHash (12), BlockHash (13), 13,
+                   NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (12), "a2b1c3");
+
+  /* With the queue kept aligned, attaching more blocks prunes 12 once it
+     drops out of the window again.  */
+  CallBlockAttach (g, "", BlockHash (12), BlockHash (14), 14,
+                   Moves (""), NO_SEQ_MISMATCH);
+  CallBlockAttach (g, "", BlockHash (14), BlockHash (15), 15,
+                   Moves (""), NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (15), "a2b1c3");
+  AssertIsPruned (BlockHash (12));
+  AssertNotPruned (BlockHash (14));
+  AssertNotPruned (BlockHash (15));
+}
+
+TEST_F (PruningTests, MissingUndoResetsQueue)
+{
+  g.EnablePruning (2);
+
+  AttachBlock (g, BlockHash (11), Moves ("a0b1"));
+  AttachBlock (g, BlockHash (12), Moves ("a2c3"));
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  AssertNotPruned (BlockHash (11));
+  AssertNotPruned (BlockHash (12));
+
+  /* Simulate the undo data of the current tip being lost, so that detaching
+     it requires a resync from scratch.  */
+  storage.BeginTransaction ();
+  storage.ReleaseUndoData (BlockHash (12));
+  storage.CommitTransaction ();
+
+  mockXayaServer->SetBestBlock (GAME_GENESIS_HEIGHT,
+                                TestGame::GenesisBlockHash ());
+  DetachBlock (g);
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (TestGame::GenesisBlockHash (), "");
+
+  /* After the resync, the pruning queue must again correspond to the
+     accepted storage history.  */
+  SetStartingBlock (GAME_GENESIS_HEIGHT, TestGame::GenesisBlockHash ());
+  AttachBlock (g, BlockHash (11), Moves ("a0b1"));
+  AttachBlock (g, BlockHash (12), Moves ("a2c3"));
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  ExpectGameState (BlockHash (12), "a2b1c3");
+  AssertIsPruned (TestGame::GenesisBlockHash ());
+  AssertNotPruned (BlockHash (11));
+  AssertNotPruned (BlockHash (12));
+}
+
 /* ************************************************************************** */
 
 /**
@@ -3290,6 +3388,186 @@ TEST_F (GameStorageRetryTests, DetachBlock)
   EXPECT_EQ (GetState (g), State::UP_TO_DATE);
   ExpectGameState (retryStorage, TestGame::GenesisBlockHash (), "");
 
+}
+
+/* ************************************************************************** */
+
+/**
+ * Test fixture for pruning combined with SQLite storage, where transaction
+ * rollbacks actually undo the storage changes (unlike MemoryStorage).  This
+ * allows testing the reconciliation of the pruning queue with a genuinely
+ * rolled-back pending transaction batch.
+ */
+class PruningSQLiteTests : public SyncingTests
+{
+
+protected:
+
+  TempFileName file;
+
+  /** Storage that can be made to fail the next commit.  */
+  FailOnCommitSQLiteStorage sqliteStorage;
+
+  /** Game rules used by the local game instance.  */
+  TestGame localRules;
+
+  /** Local game instance using the SQLite storage with pruning enabled.  */
+  Game game;
+
+  PruningSQLiteTests ()
+    : sqliteStorage(file.GetName ()), game(GAME_ID)
+  {
+    ConnectToMockRpc (game);
+    game.SetStorage (sqliteStorage);
+    game.SetGameLogic (localRules);
+    game.EnablePruning (2);
+  }
+
+  /**
+   * Verifies the current game state that is actually committed in the
+   * database.  A separate connection is used to make sure that the state
+   * is not just pending in the game's session.
+   */
+  void
+  ExpectCommittedState (const uint256& expectedHash,
+                        const GameStateData& expectedState)
+  {
+    SQLiteStorage reader(file.GetName ());
+    reader.Initialise ();
+
+    uint256 hash;
+    ASSERT_TRUE (reader.GetCurrentBlockHash (hash));
+    EXPECT_EQ (hash, expectedHash);
+    EXPECT_EQ (reader.GetCurrentGameState (), expectedState);
+  }
+
+  /**
+   * Verifies through a separate connection whether the undo data for the
+   * given block is present in the database or not.
+   */
+  void
+  ExpectUndoData (const uint256& hash, const bool expectedPresent)
+  {
+    SQLiteStorage reader(file.GetName ());
+    reader.Initialise ();
+
+    UndoData dummyUndo;
+    EXPECT_EQ (reader.GetUndoData (hash, dummyUndo), expectedPresent);
+  }
+
+};
+
+TEST_F (PruningSQLiteTests, BatchRollbackReconcilesQueue)
+{
+  /* First catching-up session: Sync from genesis up to block 12, which gets
+     committed once the target is reached.  */
+  EXPECT_CALL (*mockXayaServer, game_sendupdates (GAME_GENESIS_HASH, GAME_ID))
+      .WillOnce (Return (SendupdatesResponse (BlockHash (12), "first")));
+  mockXayaServer->SetBestBlock (12, BlockHash (12));
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  CallBlockAttach (game, "first", TestGame::GenesisBlockHash (),
+                   BlockHash (11), 11, Moves ("a0b1"), NO_SEQ_MISMATCH);
+  CallBlockAttach (game, "first", BlockHash (11), BlockHash (12), 12,
+                   Moves ("a2c3"), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+
+  /* Second catching-up session towards block 13, where the attach forms a
+     pending transaction batch.  */
+  EXPECT_CALL (*mockXayaServer,
+               game_sendupdates (BlockHash (12).ToHex (), GAME_ID))
+      .WillOnce (Return (SendupdatesResponse (BlockHash (13), "second")));
+  mockXayaServer->SetBestBlock (13, BlockHash (13));
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  /* The attach reaches the catching-up target, which flushes the pending
+     batch.  Make that commit fail, so that the entire batch (the attached
+     block and any pruning done for it) has to be rolled back.  The pruning
+     queue must be reconciled with that, i.e. it must not keep entries whose
+     storage updates are gone.  */
+  sqliteStorage.SetFailNextCommit (true);
+  EXPECT_THROW (CallBlockAttach (game, "second", BlockHash (12),
+                                 BlockHash (13), 13, Moves (""),
+                                 NO_SEQ_MISMATCH),
+                FailOnCommitSQLiteStorage::Failure);
+  EXPECT_EQ (GetState (game), State::CATCHING_UP);
+
+  /* A separate reader sees that the batch was indeed rolled back, i.e. the
+     committed state is still the one from the first session.  */
+  ExpectCommittedState (BlockHash (12), "a2b1c3");
+
+  /* Re-sync from the rolled-back state and replay the abandoned block.  */
+  EXPECT_CALL (*mockXayaServer,
+               game_sendupdates (BlockHash (12).ToHex (), GAME_ID))
+      .WillOnce (Return (SendupdatesResponse (BlockHash (13), "retry")));
+
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::CATCHING_UP);
+
+  CallBlockAttach (game, "retry", BlockHash (12), BlockHash (13), 13,
+                   Moves (""), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+
+  /* The replayed history is committed.  Crucially, the undo data of block
+     12 (which is still within the pruning window) must not have been pruned
+     by stale queue entries from the rolled-back batch.  */
+  ExpectCommittedState (BlockHash (13), "a2b1c3");
+  ExpectUndoData (BlockHash (12), true);
+  ExpectUndoData (BlockHash (13), true);
+
+  /* Detaching works against the reconciled pruning queue: It must pop the
+     right hash (not mismatch) and the undo data is still available.  */
+  CallBlockDetach (game, "", BlockHash (12), BlockHash (13), 13,
+                   NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (game), State::UP_TO_DATE);
+  ExpectCommittedState (BlockHash (12), "a2b1c3");
+}
+
+TEST_F (PruningSQLiteTests, ResizeFailureResetsQueue)
+{
+  /* The best block is the genesis one (set up by the fixture), so the game
+     is up-to-date right away and transactions are not batched.  */
+  ReinitialiseState (game);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+
+  CallBlockAttach (game, "", TestGame::GenesisBlockHash (),
+                   BlockHash (11), 11, Moves ("a0b1"), NO_SEQ_MISMATCH);
+  CallBlockAttach (game, "", BlockHash (11), BlockHash (12), 12,
+                   Moves ("a2c3"), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+
+  /* Shrinking the pruning window prunes the oldest block right away.  Make
+     that commit fail: The failure must propagate to the caller, and the
+     pruning queue must have been reset instead of keeping the stale state
+     from the rolled-back pruning.  */
+  sqliteStorage.SetFailNextCommit (true);
+  EXPECT_THROW (game.EnablePruning (1), FailOnCommitSQLiteStorage::Failure);
+
+  /* The rollback restored the undo data that the pruning tried to remove,
+     so it must still be there.  */
+  ExpectUndoData (BlockHash (12), true);
+
+  /* Detaching the tip must not hit a pruning-queue mismatch: The reset
+     queue is empty, but the undo data for the block is available.  */
+  CallBlockDetach (game, "", BlockHash (11), BlockHash (12), 12,
+                   NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (game), State::UP_TO_DATE);
+  ExpectCommittedState (BlockHash (11), "a0b1");
+
+  /* The game keeps working: With the reset queue, pruning starts over from
+     scratch with the new window size, and detaching matches again.  */
+  CallBlockAttach (game, "", BlockHash (11), BlockHash (13), 13,
+                   Moves (""), NO_SEQ_MISMATCH);
+  ASSERT_EQ (GetState (game), State::UP_TO_DATE);
+  ExpectUndoData (BlockHash (11), false);
+  ExpectUndoData (BlockHash (13), true);
+
+  CallBlockDetach (game, "", BlockHash (11), BlockHash (13), 13,
+                   NO_SEQ_MISMATCH);
+  EXPECT_EQ (GetState (game), State::UP_TO_DATE);
+  ExpectCommittedState (BlockHash (11), "a0b1");
 }
 
 /* ************************************************************************** */

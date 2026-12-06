@@ -1,4 +1,4 @@
-// Copyright (C) 2018 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -31,17 +31,28 @@ PruningQueue::PruneIfTooLong ()
   VLOG (1) << "Pruning " << (hashes.size () - nBlocks) << " old blocks";
 
   /* We use just one transaction for pruning all blocks to avoid excessive
-     transaction creation.  This means that if a failure occurs, it may be
-     that the deletion of data from the storage is rolled back while the
-     in-memory queue thinks it is deleted.  But that is no big deal, as
-     we will re-prune anyway on the next startup at the latest.  */
-  ActiveTransaction tx(transactionManager);
-  while (hashes.size () > nBlocks)
+     transaction creation.  If a failure occurs, then the deletion of the
+     data from the storage is rolled back (together with any other pending
+     batched transactions), while the in-memory queue would wrongly think
+     the undo data is gone.  To avoid getting out of sync (which could, for
+     example, lead to wrongly pruning freshly restored undo data or a
+     mismatch when detaching blocks), the whole queue is reset in that case
+     so that it is filled from scratch again.  */
+  try
     {
-      storage.ReleaseUndoData (hashes.front ());
-      hashes.pop_front ();
+      ActiveTransaction tx(transactionManager);
+      while (hashes.size () > nBlocks)
+        {
+          storage.ReleaseUndoData (hashes.front ());
+          hashes.pop_front ();
+        }
+      tx.Commit ();
     }
-  tx.Commit ();
+  catch (...)
+    {
+      Reset ();
+      throw;
+    }
 }
 
 void
@@ -82,9 +93,20 @@ PruningQueue::AttachBlock (const uint256& hash, const unsigned height)
 
       if (frontHeight > 0)
         {
-          ActiveTransaction tx(transactionManager);
-          storage.PruneUndoData (frontHeight - 1);
-          tx.Commit ();
+          /* As in PruneIfTooLong, a failure here rolls back the pruning (and
+             any other pending batched transactions), so the queue is reset to
+             avoid getting out of sync with the storage.  */
+          try
+            {
+              ActiveTransaction tx(transactionManager);
+              storage.PruneUndoData (frontHeight - 1);
+              tx.Commit ();
+            }
+          catch (...)
+            {
+              Reset ();
+              throw;
+            }
         }
       initialPruningDone = true;
     }
@@ -92,7 +114,7 @@ PruningQueue::AttachBlock (const uint256& hash, const unsigned height)
   PruneIfTooLong ();
 }
 
-void
+std::optional<uint256>
 PruningQueue::DetachBlock ()
 {
   if (hashes.empty ())
@@ -104,11 +126,13 @@ PruningQueue::DetachBlock ()
          This is very bad, and will fail later when trying to fetch the
          already-pruned undo data.  */
       LOG (WARNING) << "Trying to detach block from empty pruning queue";
-      return;
+      return std::nullopt;
     }
 
-  VLOG (1) << "Detaching block from pruning queue: " << hashes.back ().ToHex ();
+  const uint256 hash = hashes.back ();
+  VLOG (1) << "Detaching block from pruning queue: " << hash.ToHex ();
   hashes.pop_back ();
+  return hash;
 }
 
 } // namespace internal

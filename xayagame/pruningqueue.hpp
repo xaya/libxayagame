@@ -1,4 +1,4 @@
-// Copyright (C) 2018-2019 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -14,6 +14,7 @@
 #include <xayautil/uint256.hpp>
 
 #include <deque>
+#include <optional>
 
 namespace xaya
 {
@@ -23,6 +24,12 @@ namespace internal
 /**
  * A queue of the last few block hashes in the blockchain, which helps us
  * implement pruning.
+ *
+ * The queue must reflect the accepted history in the storage.  Whenever
+ * pruning fails (which rolls back the pruning transaction and any other
+ * pending batched transactions), the queue is reset so that it gets filled
+ * from scratch again instead of keeping stale entries.  Such failures are
+ * propagated to the caller.
  */
 class PruningQueue
 {
@@ -95,10 +102,12 @@ public:
   void AttachBlock (const uint256& hash, unsigned height);
 
   /**
-   * Removes the "top" block (during a reorg).  If the queue is empty, this
-   * is still fine to do and has no effect.
+   * Removes the "top" block (during a reorg).  Returns the hash of the
+   * detached block, so that callers can verify that it is indeed the block
+   * that is being detached.  If the queue is empty, this is still fine to do
+   * and has no effect, but returns std::nullopt instead.
    */
-  void DetachBlock ();
+  std::optional<uint256> DetachBlock ();
 
 };
 

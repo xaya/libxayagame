@@ -358,6 +358,14 @@ private:
                              const uint256& currentHash);
 
   /**
+   * Flushes any transactions pending in the transaction manager, but
+   * resets the pruning queue if that fails, because then the pending batch
+   * has been rolled back and the queue would be out of sync with the
+   * accepted storage history.  Throws if the flush fails.
+   */
+  void FlushPendingTransactions ();
+
+  /**
    * Re-initialises the current game state.  This is called whenever we are not
    * sure, like when ZMQ notifications have been missed or during start up.
    * It checks the storage for the current game state and queries the RPC

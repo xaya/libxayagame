@@ -267,6 +267,12 @@ Game::UpdateStateForDetach (const uint256& parent, const uint256& hash,
           << " is being detached without undo data";
       storage->Clear ();
       coproc.Clear ();
+
+      /* The storage history is gone, so the pruning queue must not keep
+         referring to any of the blocks it contained.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+
       return false;
     }
 
@@ -373,6 +379,7 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
   const unsigned height = data["block"]["height"].asUInt ();
 
   bool needReinit = false;
+  bool attached = false;
   try
     {
       /* Handle the notification depending on the current state.  */
@@ -387,7 +394,9 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
           break;
 
         case State::CATCHING_UP:
-          if (!UpdateStateForAttach (parent, hash, data))
+          if (UpdateStateForAttach (parent, hash, data))
+            attached = true;
+          else
             needReinit = true;
 
           /* If we are now at the last catching-up's target block hash,
@@ -399,7 +408,9 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
           break;
 
         case State::UP_TO_DATE:
-          if (!UpdateStateForAttach (parent, hash, data))
+          if (UpdateStateForAttach (parent, hash, data))
+            attached = true;
+          else
             needReinit = true;
           break;
 
@@ -411,15 +422,31 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
           break;
         }
 
-      /* Attach the block in the pruning queue.  This is done after updating the
-         state so that a potential pruning with nBlocks=0 can take place.  */
-      if (pruningQueue != nullptr)
+      /* Attach the block in the pruning queue, but only if the attach was
+         accepted, so that the queue reflects the accepted storage history.
+         This is done after updating the state so that a potential pruning
+         with nBlocks=0 can take place.  */
+      if (attached && pruningQueue != nullptr)
         pruningQueue->AttachBlock (hash, height);
     }
   catch (const StorageInterface::RetryWithNewTransaction& exc)
     {
       LOG (WARNING) << "Storage update failed, retrying: " << exc.what ();
+
+      /* The pending transaction batch has been rolled back, so any queue
+         entries for the batched blocks need to be reconciled.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+
       needReinit = true;
+    }
+  catch (...)
+    {
+      /* Any other exception may also have rolled back the pending batch, so
+         reconcile the pruning queue before rethrowing.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+      throw;
     }
 
   /* If UpdateStateForAttach failed to attach the block, then hash might
@@ -491,6 +518,7 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
     }
 
   bool needReinit = false;
+  bool detached = false;
   try
     {
       /* Handle the notification depending on the current state.  */
@@ -501,7 +529,9 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
           break;
 
         case State::CATCHING_UP:
-          if (!UpdateStateForDetach (parent, hash, data))
+          if (UpdateStateForDetach (parent, hash, data))
+            detached = true;
+          else
             needReinit = true;
 
           /* We may reach a catching-up target also when detaching blocks.  This
@@ -516,7 +546,9 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
           break;
 
         case State::UP_TO_DATE:
-          if (!UpdateStateForDetach (parent, hash, data))
+          if (UpdateStateForDetach (parent, hash, data))
+            detached = true;
+          else
             needReinit = true;
           break;
 
@@ -528,14 +560,34 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
           break;
         }
 
-      /* Detach the block in the pruning queue as well.  */
-      if (pruningQueue != nullptr)
-        pruningQueue->DetachBlock ();
+      /* Detach the block in the pruning queue as well, but only if the detach
+         was accepted, so that the queue reflects the accepted storage history.  */
+      if (detached && pruningQueue != nullptr)
+        {
+          const auto popped = pruningQueue->DetachBlock ();
+          CHECK (!popped || *popped == hash)
+              << "Pruning queue detached " << popped->ToHex ()
+              << " instead of expected " << hash.ToHex ();
+        }
     }
   catch (const StorageInterface::RetryWithNewTransaction& exc)
     {
       LOG (WARNING) << "Storage update failed, retrying: " << exc.what ();
+
+      /* The pending transaction batch has been rolled back, so any queue
+         entries for the batched blocks need to be reconciled.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+
       needReinit = true;
+    }
+  catch (...)
+    {
+      /* Any other exception may also have rolled back the pending batch, so
+         reconcile the pruning queue before rethrowing.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+      throw;
     }
 
   /* If UpdateStateForDetach failed to attach the block, then parent might
@@ -1325,6 +1377,23 @@ Game::Run ()
 }
 
 void
+Game::FlushPendingTransactions ()
+{
+  try
+    {
+      transactionManager.FlushPending ();
+    }
+  catch (...)
+    {
+      /* The pending batch was rolled back on the failure, so any queue
+         entries for the batched blocks need to be reconciled.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
+      throw;
+    }
+}
+
+void
 Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
                             const uint256& currentHash)
 {
@@ -1335,7 +1404,7 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
   if (currentHash == targetBlock)
     {
       LOG (INFO) << "Game state matches sync target";
-      transactionManager.FlushPending ();
+      FlushPendingTransactions ();
       state = State::AT_TARGET;
       transactionManager.SetBatchSize (1);
       return;
@@ -1349,7 +1418,7 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
       if (daemonBestHash == currentHash)
         {
           LOG (INFO) << "Game state matches current tip, we are up-to-date";
-          transactionManager.FlushPending ();
+          FlushPendingTransactions ();
           state = State::UP_TO_DATE;
           transactionManager.SetBatchSize (1);
           return;
@@ -1477,6 +1546,11 @@ Game::ReinitialiseState ()
       transactionManager.TryAbortTransaction ();
       storage->Clear ();
       coproc.Clear ();
+
+      /* The storage history is gone, so the pruning queue must not keep
+         referring to any of the blocks it contained.  */
+      if (pruningQueue != nullptr)
+        pruningQueue->Reset ();
 
       const std::string blockHashHex
           = (**rpcProvider).getblockhash (genesisHeight);
