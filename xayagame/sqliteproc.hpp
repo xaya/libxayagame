@@ -1,4 +1,4 @@
-// Copyright (C) 2022-2023 The Xaya developers
+// Copyright (C) 2022-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -10,6 +10,7 @@
 #include <json/json.h>
 
 #include <atomic>
+#include <exception>
 #include <memory>
 #include <set>
 #include <string>
@@ -17,6 +18,24 @@
 
 namespace xaya
 {
+
+/**
+ * The state of an asynchronous processor run.  It is published atomically,
+ * with the running state set before the worker thread is launched, so the
+ * owner can distinguish a running run from a finished or failed one without
+ * needing to join the thread first.
+ */
+enum class RunState
+{
+  /** No run has been started (or a finished/failed one has been handled).  */
+  NotStarted,
+  /** A run is currently being executed on the worker thread.  */
+  Running,
+  /** The run finished successfully; the result can be stored.  */
+  Finished,
+  /** The run failed with an exception, which is stored separately.  */
+  Failed,
+};
 
 /**
  * A processor is a component that computes some stuff and updates to the
@@ -36,7 +55,10 @@ namespace xaya
  * instance.  The two methods (Compute and Store) will always be called
  * alternatingly, i.e. when Compute is called, it can store the results
  * into member variables, and no second call to Compute will be done until
- * Store has been called (that can access those member variables).
+ * Store has been called (that can access those member variables).  However,
+ * in case Compute throws, that error will be rethrown back to the caller
+ * at some point, and in that case Store will not be called while another
+ * Compute may be triggered if the caller catches and handles the exception.
  *
  * Note that processors should be treated as "optional" and "best effort".
  * Their results must not influence the actual consensus game state.
@@ -62,20 +84,36 @@ private:
   uint64_t blockModulo;
 
   /**
-   * Set to true while the processing is still running.  When the thread
-   * finishes (even if it is not yet joined), this flag will be turned
-   * to false.
+   * The state of the current or last run.  It is set to Running before
+   * the worker thread is launched, and the worker turns it to Finished
+   * or Failed once it is done (even if the thread is not yet joined).
    */
-  std::atomic<bool> processing;
+  std::atomic<RunState> state{RunState::NotStarted};
 
   /** The active processing thread, if any.  */
   std::unique_ptr<std::thread> runner;
+
+  /**
+   * If the worker thread's computation failed, this holds its exception.
+   * It is written by the worker thread before setting the state to Failed,
+   * and only accessed by the owner after joining the thread (which provides
+   * the necessary synchronization).
+   */
+  std::exception_ptr workerException;
 
   /**
    * Helper function to store the current result, with a savepoint
    * wrapped around the operation to make it atomic in the DB.
    */
   void StoreResult (SQLiteDatabase& db);
+
+  /**
+   * Joins the worker thread (if any) and handles the outcome of the run:
+   * If it failed, the exception recorded by the worker is rethrown to the
+   * caller.  Otherwise the result is stored via StoreResult.  In either
+   * case, the state is reset to NotStarted afterwards.
+   */
+  void HandleFinishedRunner (SQLiteDatabase& db);
 
   /**
    * Runs Compute internally, but with a timer running for logging
@@ -127,6 +165,8 @@ public:
    * invoked before the attached database is closed.  Note that the object
    * stays valid, so a new call to Process can be made afterwards as desired
    * (if the database is opened again), and then Finish called again.
+   *
+   * If a worker failed, the worker's exception may be rethrown.
    */
   void Finish (SQLiteDatabase& db);
 
@@ -134,6 +174,8 @@ public:
    * Checks if the processor should be executed for the given block,
    * and if so, triggers it by calling the subclass-specific Compute and
    * Store methods accordingly.
+   *
+   * If a worker failed, the worker's exception may be rethrown.
    *
    * baseDb is always a reference to the "real" database instance, owned
    * by the calling SQLiteGame.  If it was possible to get a read-only snapshot

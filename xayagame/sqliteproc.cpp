@@ -79,15 +79,31 @@ SQLiteProcessor::SetupSchema (SQLiteDatabase& db)
 {}
 
 void
+SQLiteProcessor::HandleFinishedRunner (SQLiteDatabase& db)
+{
+  if (runner == nullptr)
+    return;
+
+  runner->join ();
+  runner.reset ();
+
+  if (state == RunState::Failed)
+    {
+      auto exception = workerException;
+      state = RunState::NotStarted;
+      workerException = nullptr;
+      std::rethrow_exception (exception);
+    }
+
+  state = RunState::NotStarted;
+  StoreResult (db);
+}
+
+void
 SQLiteProcessor::Finish (SQLiteDatabase& db)
 {
   /* Make sure to wait for and store the result of any running process.  */
-  if (runner != nullptr)
-    {
-      runner->join ();
-      runner.reset ();
-      StoreResult (db);
-    }
+  HandleFinishedRunner (db);
 }
 
 void
@@ -99,15 +115,13 @@ SQLiteProcessor::Process (const Json::Value& blockData,
 
   /* If we have a finished thread, store its result.  Also if we start
      a run now, make sure to always wait for the previous one to be done.  */
-  if (runner != nullptr && (shouldRun || !processing))
+  if (runner != nullptr && (shouldRun || state != RunState::Running))
     {
-      LOG_IF (WARNING, processing)
+      LOG_IF (WARNING, state == RunState::Running)
           << "Previous instance of '" << name << "' is still running,"
-             " waiting for it synchronously now...";
+              " waiting for it synchronously now...";
 
-      runner->join ();
-      runner.reset ();
-      StoreResult (db);
+      HandleFinishedRunner (db);
     }
 
   if (!shouldRun)
@@ -133,17 +147,39 @@ SQLiteProcessor::Process (const Json::Value& blockData,
       return;
     }
 
-  /* We have a snapshot, on which we can run synchronous processing.  */
-  runner = std::make_unique<std::thread> ([this, blockData, snapshot] ()
+  /* We have a snapshot, on which we can run asynchronous processing.  The
+     running state is published before launching the thread, so it can never
+     be observed as NotStarted while a run is actually going on.  */
+  state = RunState::Running;
+  try
     {
-      LOG (INFO)
-          << "Running '" << name << "' on block "
-          << blockData["hash"].asString ()
-          << " asynchronously";
-      processing = true;
-      TimedCompute (blockData, *snapshot);
-      processing = false;
-    });
+      runner = std::make_unique<std::thread> ([this, blockData, snapshot] ()
+        {
+          LOG (INFO)
+              << "Running '" << name << "' on block "
+              << blockData["hash"].asString ()
+              << " asynchronously";
+          try
+            {
+              TimedCompute (blockData, *snapshot);
+              state = RunState::Finished;
+            }
+          catch (...)
+            {
+              /* Pass the exception on to the owner, which will rethrow it
+                 when joining the thread.  */
+              workerException = std::current_exception ();
+              state = RunState::Failed;
+            }
+        });
+    }
+  catch (...)
+    {
+      /* Launching the thread failed (e.g. due to resource exhaustion), so
+         roll back the state and let the exception propagate.  */
+      state = RunState::NotStarted;
+      throw;
+    }
 }
 
 void

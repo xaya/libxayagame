@@ -75,12 +75,18 @@ private:
   /** If true, Store() throws after writing its result.  */
   bool failOnStore = false;
 
+  /** If true, Compute() throws before doing any work.  */
+  bool failOnCompute = false;
+
 protected:
 
   void
   Compute (const Json::Value& blockData, const SQLiteDatabase& db) override
   {
     std::this_thread::sleep_for (delay);
+
+    if (failOnCompute)
+      throw std::runtime_error ("failing Compute as requested");
 
     if (writeOnRead)
       {
@@ -159,6 +165,15 @@ public:
   SetFailOnStore (const bool v)
   {
     failOnStore = v;
+  }
+
+  /**
+   * Configures whether Compute() should throw before doing any work.
+   */
+  void
+  SetFailOnCompute (const bool v)
+  {
+    failOnCompute = v;
   }
 
 };
@@ -374,6 +389,27 @@ TEST_F (SQLiteProcTests, WorksAsyncOnSnapshot)
     {"four", "bar"},
     {"eight", "bar"},
   });
+}
+
+TEST_F (SQLiteProcTests, AsyncComputeFailureRethrownToOwner)
+{
+  proc.SetInterval (1);
+  proc.SetFailOnCompute (true);
+
+  /* This starts an async run, which will fail in the worker thread.  */
+  Process (BlockData (0, "zero"), true);
+
+  /* The next run joins the failed worker, and the exception is passed on
+     to the owner instead of terminating the process.  */
+  ASSERT_THROW (Process (BlockData (1, "one"), true), std::runtime_error);
+  ExpectValues ({});
+
+  /* After the failure has been handled, the state is reset, so a new run
+     can be started and stored normally.  */
+  proc.SetFailOnCompute (false);
+  Process (BlockData (2, "two"), true);
+  proc.Finish (db);
+  ExpectValues ({{"two", "initial"}});
 }
 
 /* ************************************************************************** */
