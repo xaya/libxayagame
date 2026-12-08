@@ -122,7 +122,12 @@ private:
    */
   mutable std::shared_mutex mutProcessing;
 
-  /** The time-point when the last block notification was received.  */
+  /**
+   * The time-point when the last notification for one of the registered
+   * games was received (block attach/detach or pending move).  Notifications
+   * for other games (e.g. due to ZMQ topic prefix matches) do not update
+   * this.
+   */
   Clock::time_point lastBlockUpdate;
 
   /** Set to true while running a block/pending callback.  */

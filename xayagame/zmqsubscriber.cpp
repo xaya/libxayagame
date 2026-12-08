@@ -216,19 +216,6 @@ ZmqSubscriber::Listen (ZmqSubscriber* self)
           mit->second = seq;
         }
 
-      switch (type)
-        {
-        case TopicType::ATTACH:
-        case TopicType::DETACH:
-          {
-            std::lock_guard<std::shared_mutex> lock(self->mutProcessing);
-            self->lastBlockUpdate = Clock::now ();
-          }
-          break;
-        default:
-          break;
-        }
-
       const auto range = self->listeners.equal_range (gameId);
       if (range.first == self->listeners.end ())
         continue;
@@ -275,7 +262,12 @@ ZmqSubscriber::Listen (ZmqSubscriber* self)
          introduce a window of time where the connection will look stale just
          because the processing took long.  We want to reset the "busy" flag
          only after/atomically with updating the last updated timestamp
-         to the current time.  */
+         to the current time.
+
+         Note that this also applies to pending notifications: Even though
+         they are not block updates, receiving them proves that the
+         connection to the node and the ZMQ interface is working, so they
+         count as proof of freshness as well.  */
       {
         std::lock_guard<std::shared_mutex> lock(self->mutProcessing);
         self->lastBlockUpdate = Clock::now ();

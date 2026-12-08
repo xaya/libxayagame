@@ -628,6 +628,32 @@ TEST_F (ZmqSubscriberTests, NotStaleWhileBusy)
   EXPECT_GT (staleness, std::chrono::milliseconds (100));
 }
 
+TEST_F (ZmqSubscriberTests, StalenessNotUpdatedForUnmatchedGame)
+{
+  Json::Value payload;
+  payload["test"] = 42;
+
+  EXPECT_CALL (mockListener, BlockAttach (GAME_ID, payload, _));
+
+  /* A game ID that starts with the registered one, so that the notification
+     passes the ZMQ topic prefix filter, but does not match any listener.
+     Such notifications must not count towards the freshness.  */
+  const std::string unmatchedGame = std::string (GAME_ID) + "-unregistered";
+
+  SendAttach (GAME_ID, payload, 1);
+  SleepSome ();
+
+  std::this_thread::sleep_for (std::chrono::milliseconds (200));
+
+  SendAttach (unmatchedGame, payload, 1);
+  SleepSome ();
+
+  /* The staleness must still reflect the time since the last update for the
+     registered game, i.e. it should have grown past the 200ms sleep.  */
+  const auto staleness = zmq.GetBlockStaleness<std::chrono::milliseconds> ();
+  EXPECT_GT (staleness, std::chrono::milliseconds (200));
+}
+
 /* ************************************************************************** */
 
 class ZmqSubscriberPendingTests : public BasicZmqSubscriberTests
