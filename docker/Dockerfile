@@ -37,12 +37,16 @@ RUN apt -y update && apt -y install --no-install-recommends \
 # Number of parallel cores to use for make builds.
 ARG N=1
 
-# Build and install sqlite3 with custom flags.
+# Build and install sqlite3 with custom flags.  Note that passing CFLAGS to
+# the configure script replaces the default settings (-O2 -g), so we need to
+# restate the optimization level here, otherwise we would end up with an
+# unoptimized build.
 ARG SQLITE_VERSION="version-3.52.0"
 WORKDIR /usr/src/sqlite3
 RUN git clone https://github.com/sqlite/sqlite . \
   && git checkout "${SQLITE_VERSION}" \
-  && ./configure --enable-session CFLAGS="-DSQLITE_ENABLE_SNAPSHOT" \
+  && ./configure --enable-session \
+       CFLAGS="-O2 -DSQLITE_ENABLE_SNAPSHOT" \
   && make -j${N} \
   && make install
 

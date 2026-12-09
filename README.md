@@ -57,7 +57,9 @@ for the configuration and/or build to be successful:
   In Debian, the `libsqlite3-dev` package can not be used, as it misses
   the snapshot extension.
   Build from source and configure with `--enable-session`
-  and `CFLAGS="-DSQLITE_ENABLE_SNAPSHOT"`.
+  and `CFLAGS="-O2 -DSQLITE_ENABLE_SNAPSHOT"`.  Note that passing `CFLAGS`
+  to the configure script replaces its default settings, so the `-O2`
+  optimization level needs to be restated explicitly.
 - [LMDB](https://symas.com/lmdb):  Available for Debian in the
   `liblmdb-dev` package.
 - [`glog`](https://github.com/google/glog):
