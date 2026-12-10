@@ -250,6 +250,17 @@ TEST_F (RestTests, Json)
   EXPECT_EQ (req2.GetJson (), value);
 }
 
+TEST_F (RestTests, SingleUse)
+{
+  srv.AddResult ("/foo", SuccessResult ("text/plain", "foo"));
+
+  RestClient::Request req(client);
+  ASSERT_TRUE (req.Send ("/foo"));
+
+  EXPECT_DEATH (req.Send ("/foo"),
+                "Request object can only be used for a single request");
+}
+
 TEST_F (RestTests, InvalidJson)
 {
   srv.AddResult ("/not.json", SuccessResult ("application/json", "invalid"));

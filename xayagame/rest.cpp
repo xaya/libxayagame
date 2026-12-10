@@ -609,6 +609,9 @@ RestClient::Request::UrlEncode (const std::string& str) const
 bool
 RestClient::Request::Send (const std::string& path)
 {
+  CHECK (!sent) << "Request object can only be used for a single request";
+  sent = true;
+
   const std::string url = client.endpoint + path;
   VLOG (1) << "Requesting data from " << url << "...";
 

@@ -281,6 +281,9 @@ private:
   /** Parsed JSON value, if the response is application/json.  */
   Json::Value jsonData;
 
+  /** Whether a request has been performed already (so we are used up).  */
+  bool sent = false;
+
   /**
    * Performs any post-request processing of the raw payload data.  Returns
    * false if something went wrong, e.g. the data claims to be JSON but
@@ -323,6 +326,10 @@ public:
   /**
    * Start a request to the given path (relative to the client's endpoint).
    * Returns true on success and false if something went wrong.
+   *
+   * This can only be called once per Request object -- a second call will
+   * trigger a CHECK failure.  Create a new Request instance to do another
+   * request.
    *
    * This transparently handles processing of the received data, for instance
    * gzip decompression if the content-type indicates it, or parsing of
