@@ -204,6 +204,13 @@ private:
   /** The timeout to use on requests.  */
   std::chrono::milliseconds timeout;
 
+  /**
+   * An upper bound for the realistically expected data that is received,
+   * both the raw data and the inflated payload if gzip-compressed.  Zero
+   * means no limit (which is the default).
+   */
+  size_t maxDataSize = 0;
+
 public:
 
   class Request;
@@ -248,6 +255,17 @@ public:
     timeout = std::chrono::duration_cast<decltype (timeout)> (val);
   }
 
+  /**
+   * Sets the maximum size of the data to expect from a request, which bounds
+   * both the raw payload received and the inflated data for gzip-compressed
+   * responses.  A size of zero (the default) means there is no limit.
+   */
+  void
+  SetMaxDataSize (const size_t s)
+  {
+    maxDataSize = s;
+  }
+
 };
 
 /**
@@ -280,6 +298,9 @@ private:
 
   /** Parsed JSON value, if the response is application/json.  */
   Json::Value jsonData;
+
+  /** Whether a request has been performed already (so we are used up).  */
+  bool sent = false;
 
   /**
    * Performs any post-request processing of the raw payload data.  Returns
@@ -324,6 +345,10 @@ public:
    * Start a request to the given path (relative to the client's endpoint).
    * Returns true on success and false if something went wrong.
    *
+   * This can only be called once per Request object -- a second call will
+   * trigger a CHECK failure.  Create a new Request instance to do another
+   * request.
+   *
    * This transparently handles processing of the received data, for instance
    * gzip decompression if the content-type indicates it, or parsing of
    * the data as JSON if the content-type is application/json.
@@ -350,7 +375,8 @@ public:
   }
 
   /**
-   * Returns the content type of the response.
+   * Returns the content type of the response.  Any parameters (such as
+   * "text/plain; charset=utf-8") are stripped off.
    */
   const std::string&
   GetType () const

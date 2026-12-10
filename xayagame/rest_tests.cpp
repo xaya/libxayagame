@@ -250,6 +250,78 @@ TEST_F (RestTests, Json)
   EXPECT_EQ (req2.GetJson (), value);
 }
 
+TEST_F (RestTests, SingleUse)
+{
+  srv.AddResult ("/foo", SuccessResult ("text/plain", "foo"));
+
+  RestClient::Request req(client);
+  ASSERT_TRUE (req.Send ("/foo"));
+
+  EXPECT_DEATH (req.Send ("/foo"),
+                "Request object can only be used for a single request");
+}
+
+TEST_F (RestTests, MaxDataSize)
+{
+  const std::string rawData(1024, 'x');
+  srv.AddResult ("/data", SuccessResult ("text/plain", rawData));
+
+  RestClient::Request req1(client);
+  ASSERT_TRUE (req1.Send ("/data"));
+  EXPECT_EQ (req1.GetData (), rawData);
+
+  client.SetMaxDataSize (rawData.size () - 1);
+  RestClient::Request req2(client);
+  EXPECT_FALSE (req2.Send ("/data"));
+  EXPECT_FALSE (req2.GetError ().empty ());
+
+  client.SetMaxDataSize (rawData.size ());
+  RestClient::Request req3(client);
+  ASSERT_TRUE (req3.Send ("/data"));
+  EXPECT_EQ (req3.GetData (), rawData);
+}
+
+TEST_F (RestTests, MaxDataSizeGzip)
+{
+  const std::string rawData(1024, 'x');
+  srv.AddResult ("/data.gz",
+                 SuccessResult ("text/plain+gzip", rawData).Gzip ());
+
+  client.SetMaxDataSize (rawData.size () - 1);
+  RestClient::Request req1(client);
+  EXPECT_FALSE (req1.Send ("/data.gz"));
+  EXPECT_FALSE (req1.GetError ().empty ());
+
+  client.SetMaxDataSize (rawData.size ());
+  RestClient::Request req2(client);
+  ASSERT_TRUE (req2.Send ("/data.gz"));
+  EXPECT_EQ (req2.GetData (), rawData);
+}
+
+TEST_F (RestTests, ContentTypeParameters)
+{
+  const auto value = ParseJson (R"({"foo":"bar"})");
+  srv.AddResult ("/data.json",
+                 SuccessResult ("application/json; charset=utf-8",
+                                R"({"foo":"bar"})"));
+  /* Gzip() appends "+gzip" at the very end, so we can't construct the
+     desired type with it; thus overwrite it manually.  */
+  auto gzipRes = SuccessResult ("text/plain", "hello world").Gzip ();
+  srv.AddResult ("/data.gz",
+                 SuccessResult ("text/plain+gzip; charset=utf-8",
+                                gzipRes.GetPayload ()));
+
+  RestClient::Request req1(client);
+  ASSERT_TRUE (req1.Send ("/data.json"));
+  EXPECT_EQ (req1.GetType (), "application/json");
+  EXPECT_EQ (req1.GetJson (), value);
+
+  RestClient::Request req2(client);
+  ASSERT_TRUE (req2.Send ("/data.gz"));
+  EXPECT_EQ (req2.GetType (), "text/plain");
+  EXPECT_EQ (req2.GetData (), "hello world");
+}
+
 TEST_F (RestTests, InvalidJson)
 {
   srv.AddResult ("/not.json", SuccessResult ("application/json", "invalid"));
