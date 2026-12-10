@@ -69,11 +69,12 @@ protected:
 
   /**
    * Processes the given input through the stream, calling Step for each
-   * chunk of output.
+   * chunk of output.  If maxSize is non-zero, the total produced output
+   * is required to stay within that bound.
    */
   bool
   Process (const std::string& input, std::string& output,
-           std::string& error)
+           std::string& error, const size_t maxSize = 0)
   {
     const size_t maxChunk = std::numeric_limits<uInt>::max ();
     size_t offset = 0;
@@ -96,6 +97,15 @@ protected:
         const bool moreInput = (offset < input.size ());
         const auto res = Step (moreInput, error);
         output.append (buf, sizeof (buf) - stream.avail_out);
+
+        if (maxSize != 0 && output.size () > maxSize)
+          {
+            std::ostringstream err;
+            err << "produced more than the maximum data size of "
+                << maxSize << " bytes";
+            error = err.str ();
+            return false;
+          }
 
         switch (res)
           {
@@ -263,11 +273,12 @@ public:
 
   /**
    * Uncompresses the given gzip data, returning false with an error message
-   * on failure.
+   * on failure.  If maxSize is non-zero, the produced output is required to
+   * stay within that bound.
    */
   bool
   Uncompress (const std::string& input, std::string& output,
-              std::string& error)
+              std::string& error, const size_t maxSize)
   {
     if (!initialised)
       {
@@ -275,7 +286,7 @@ public:
         return false;
       }
 
-    if (!Process (input, output, error))
+    if (!Process (input, output, error, maxSize))
       return false;
 
     const int rc = inflateEnd (&stream);
@@ -580,6 +591,13 @@ RestClient::Request::Request (const RestClient& c)
 
   /* Make sure we time out instead of waiting indefinitely.  */
   SetCurlOption (handle, CURLOPT_TIMEOUT_MS, client.timeout.count ());
+
+  if (client.maxDataSize == 0)
+    {
+      LOG_FIRST_N (WARNING, 1)
+          << "No maximum data size set for REST client, so received data"
+             " is unbounded";
+    }
 }
 
 size_t
@@ -587,6 +605,17 @@ RestClient::Request::WriteCallback (const char* ptr, const size_t sz,
                                     const size_t n, Request* self)
 {
   CHECK_EQ (sz, 1);
+  if (self->client.maxDataSize != 0
+        && self->data.size () + n > self->client.maxDataSize)
+    {
+      /* Return zero bytes to signal cURL to abort the request with an
+         error, which we report as an ordinary request error.  */
+      self->error
+          << "received more than the maximum data size of "
+          << self->client.maxDataSize << " bytes";
+      return 0;
+    }
+
   self->data.append (ptr, n);
   return n;
 }
@@ -621,7 +650,10 @@ RestClient::Request::Send (const std::string& path)
     {
       LOG (WARNING)
           << "cURL request for " << url << " failed: " << errBuffer.c_str ();
-      error << "cURL error: " << errBuffer.c_str ();
+      /* If the write callback already recorded an error (e.g. a data size
+         limit violation), keep that as the more meaningful message.  */
+      if (error.str ().empty ())
+        error << "cURL error: " << errBuffer.c_str ();
       return false;
     }
 
@@ -688,7 +720,8 @@ RestClient::Request::ProcessGzip ()
 
   std::string uncompressed;
   std::string err;
-  if (!GzipInflater ().Uncompress (data, uncompressed, err))
+  if (!GzipInflater ().Uncompress (data, uncompressed, err,
+                                   client.maxDataSize))
     {
       error << err;
       return false;

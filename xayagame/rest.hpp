@@ -204,6 +204,13 @@ private:
   /** The timeout to use on requests.  */
   std::chrono::milliseconds timeout;
 
+  /**
+   * An upper bound for the realistically expected data that is received,
+   * both the raw data and the inflated payload if gzip-compressed.  Zero
+   * means no limit (which is the default).
+   */
+  size_t maxDataSize = 0;
+
 public:
 
   class Request;
@@ -246,6 +253,17 @@ public:
     SetTimeout (const std::chrono::duration<Rep, Period>& val)
   {
     timeout = std::chrono::duration_cast<decltype (timeout)> (val);
+  }
+
+  /**
+   * Sets the maximum size of the data to expect from a request, which bounds
+   * both the raw payload received and the inflated data for gzip-compressed
+   * responses.  A size of zero (the default) means there is no limit.
+   */
+  void
+  SetMaxDataSize (const size_t s)
+  {
+    maxDataSize = s;
   }
 
 };
