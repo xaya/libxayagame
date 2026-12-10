@@ -357,7 +357,8 @@ public:
   }
 
   /**
-   * Returns the content type of the response.
+   * Returns the content type of the response.  Any parameters (such as
+   * "text/plain; charset=utf-8") are stripped off.
    */
   const std::string&
   GetType () const

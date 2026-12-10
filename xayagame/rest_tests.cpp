@@ -261,6 +261,30 @@ TEST_F (RestTests, SingleUse)
                 "Request object can only be used for a single request");
 }
 
+TEST_F (RestTests, ContentTypeParameters)
+{
+  const auto value = ParseJson (R"({"foo":"bar"})");
+  srv.AddResult ("/data.json",
+                 SuccessResult ("application/json; charset=utf-8",
+                                R"({"foo":"bar"})"));
+  /* Gzip() appends "+gzip" at the very end, so we can't construct the
+     desired type with it; thus overwrite it manually.  */
+  auto gzipRes = SuccessResult ("text/plain", "hello world").Gzip ();
+  srv.AddResult ("/data.gz",
+                 SuccessResult ("text/plain+gzip; charset=utf-8",
+                                gzipRes.GetPayload ()));
+
+  RestClient::Request req1(client);
+  ASSERT_TRUE (req1.Send ("/data.json"));
+  EXPECT_EQ (req1.GetType (), "application/json");
+  EXPECT_EQ (req1.GetJson (), value);
+
+  RestClient::Request req2(client);
+  ASSERT_TRUE (req2.Send ("/data.gz"));
+  EXPECT_EQ (req2.GetType (), "text/plain");
+  EXPECT_EQ (req2.GetData (), "hello world");
+}
+
 TEST_F (RestTests, InvalidJson)
 {
   srv.AddResult ("/not.json", SuccessResult ("application/json", "invalid"));

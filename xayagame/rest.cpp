@@ -615,7 +615,6 @@ RestClient::Request::Send (const std::string& path)
   const std::string url = client.endpoint + path;
   VLOG (1) << "Requesting data from " << url << "...";
 
-  data.clear ();
   SetCurlOption (handle, CURLOPT_URL, url.c_str ());
 
   if (curl_easy_perform (handle) != CURLE_OK)
@@ -648,6 +647,16 @@ RestClient::Request::Send (const std::string& path)
       return false;
     }
   type = curlType;
+
+  /* Strip off any media-type parameters, e.g. a charset.  We only care
+     about the type itself here.  */
+  const size_t semi = type.find (';');
+  if (semi != std::string::npos)
+    {
+      type.resize (semi);
+      while (!type.empty () && type.back () == ' ')
+        type.pop_back ();
+    }
 
   VLOG (1) << "Request successful, received data of type " << type;
   VLOG (2) << "Return data:\n" << data;
