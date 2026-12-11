@@ -1,5 +1,5 @@
 build
-jsonrpclib-pelix
+jsonrpclib-pelix>=1.2.1
 protobuf
 twine
 websockets

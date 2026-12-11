@@ -1,2 +1,2 @@
-jsonrpclib-pelix
+jsonrpclib-pelix>=1.2.1
 websockets
