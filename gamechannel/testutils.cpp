@@ -83,6 +83,9 @@ MockTransactionSender::ClearMempool ()
 bool
 MockTransactionSender::IsPending (const uint256& txid) const
 {
+  if (failIsPending)
+    throw std::runtime_error ("injected pending lookup error");
+
   return mempool.count (txid) > 0;
 }
 

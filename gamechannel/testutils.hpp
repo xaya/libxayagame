@@ -1,4 +1,4 @@
-// Copyright (C) 2022 The Xaya developers
+// Copyright (C) 2022-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -132,6 +132,12 @@ public:
    * Clears the internal mempool, simulating a block being mined.
    */
   void ClearMempool ();
+
+  /**
+   * If set, IsPending throws an exception instead of returning.  This can be
+   * used to simulate a transient RPC failure in the wallet.
+   */
+  bool failIsPending = false;
 
   MOCK_METHOD (uint256, SendRawMove,
                (const std::string&, const std::string&), (override));

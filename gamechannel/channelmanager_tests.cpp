@@ -347,6 +347,35 @@ TEST_F (ProcessOnChainTests, TriggersResolutionn)
   ProcessOnChain ("0 0", ValidProof ("10 5"), 1);
 }
 
+TEST_F (ProcessOnChainTests, PendingLookupFailureKeepsStateUnmodified)
+{
+  /* Establish a pending put-on-chain txid.  */
+  const auto txid = ExpectMove ("resolution");
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  cm.ProcessOffChain ("", ValidProof ("12 6"));
+  cm.PutStateOnChain ();
+
+  const Json::Value before = cm.ToJson ();
+  ASSERT_TRUE (before["pending"].isMember ("putstateonchain"));
+
+  /* Make the pending lookup throw, and process a new on-chain update that
+     would otherwise change the manager state.  */
+  txSender.failIsPending = true;
+
+  const uint256 blockB = SHA256::Hash ("block B");
+  const unsigned heightB = height + 1;
+  EXPECT_THROW (cm.ProcessOnChain (blockB, heightB, meta, "20 7",
+                                   ValidProof ("20 7"), 0),
+                std::runtime_error);
+
+  /* Nothing may have been published; in particular the pending txid must
+     still be recorded unchanged.  */
+  EXPECT_EQ (cm.ToJson (), before);
+  EXPECT_TRUE (cm.ToJson ()["pending"].isMember ("putstateonchain"));
+  EXPECT_EQ (cm.ToJson ()["pending"]["putstateonchain"].asString (),
+             txid.ToHex ());
+}
+
 /* ************************************************************************** */
 
 using ProcessOffChainTests = ChannelManagerTests;
