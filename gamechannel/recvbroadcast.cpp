@@ -97,7 +97,9 @@ ReceivingOffChainBroadcast::RunLoop ()
                 pending.push_back (std::move (msg));
             }
 
-          while (!pending.empty ())
+          /* Check the stop flag between items, so that a stop request
+             does not wait for the whole batch to be processed.  */
+          while (!stopLoop && !pending.empty ())
             {
               FeedMessage (pending.front ());
               pending.pop_front ();
