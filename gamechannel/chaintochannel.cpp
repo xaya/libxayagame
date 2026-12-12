@@ -133,14 +133,30 @@ ChainToChannelFeeder::RunLoop ()
 {
   while (!stopLoop)
     {
+      bool retry = false;
+
       try
         {
           UpdateOnce ();
+
+          /* If processing queued off-chain updates failed during the
+             on-chain update, retry.  This must happen even if no new block
+             arrives, so we do not wait in waitforchange in that case.  */
+          if (manager.Read ()->HasPendingQueuedUpdates ())
+            {
+              VLOG (1) << "Retrying pending queued off-chain updates";
+              retry = true;
+            }
         }
       catch (const std::exception& exc)
         {
           LOG (WARNING)
               << "Failed to update channel from GSP, retrying: " << exc.what ();
+          retry = true;
+        }
+
+      if (retry)
+        {
           std::this_thread::sleep_for (RETRY_DELAY);
           continue;
         }

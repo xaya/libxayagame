@@ -307,6 +307,23 @@ TEST_F (RollingStateTests, UpdateWithMoveUnknownReinit)
   ExpectState ("65 5", "reinit 2");
 }
 
+TEST_F (RollingStateTests, PendingQueuedUpdatesOnlyForKnownReinit)
+{
+  state.UpdateOnChain (meta1, "13 5", ParseStateProof (R"(
+    initial_state: { data: "13 5" }
+  )"));
+  ExpectState ("13 5", "reinit 1");
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
+
+  /* An update queued for a reinit that is not known yet is waiting for the
+     on-chain state and does not count as pending (to be retried).  */
+  state.UpdateWithMove ("reinit 2", ParseStateProof (R"(
+    initial_state: { data: "25 4" }
+  )"));
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
+  ExpectState ("13 5", "reinit 1");
+}
+
 TEST_F (RollingStateTests, QueuedProofFailureKeepsNewReinitReadable)
 {
   /* Queue an off-chain update before the reinit is known on chain.  */
@@ -327,19 +344,24 @@ TEST_F (RollingStateTests, QueuedProofFailureKeepsNewReinitReadable)
       .WillOnce (Throw (std::runtime_error ("injected queued error")))
       .WillRepeatedly (Return ("addr 2"));
 
-  EXPECT_THROW (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
+  /* The queued proof fails to verify, but that is non-fatal: the verified
+     on-chain base is committed and the queued proof is retried later.  */
+  EXPECT_TRUE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
     initial_state: { data: "25 4" }
-  )")), std::runtime_error);
+  )")));
 
   /* The verified on-chain state must remain readable, while the failed
-     queued proof is not applied.  */
+     queued proof is still pending.  */
   ExpectState ("25 4", "reinit 2");
+  EXPECT_TRUE (state.HasPendingQueuedUpdates ());
   EXPECT_NO_THROW (state.GetMetadata ());
 
+  /* Retrying the on-chain update applies the queued proof.  */
   EXPECT_TRUE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
     initial_state: { data: "25 4" }
   )")));
   ExpectState ("65 5", "reinit 2");
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
 }
 
 TEST_F (RollingStateTests, QueuedUpdatesProcessedWhenReinitChanges)
@@ -366,10 +388,11 @@ TEST_F (RollingStateTests, QueuedUpdatesProcessedWhenReinitChanges)
       .WillOnce (Throw (std::runtime_error ("injected queued error")))
       .WillRepeatedly (Return ("addr 2"));
 
-  EXPECT_THROW (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
+  EXPECT_TRUE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
     initial_state: { data: "25 4" }
-  )")), std::runtime_error);
+  )")));
   ExpectState ("25 4", "reinit 2");
+  EXPECT_TRUE (state.HasPendingQueuedUpdates ());
 
   /* Switch back to reinit 1, then to reinit 2 with an on-chain state that is
      not fresher.  The queued proof must still be drained even though the
@@ -378,11 +401,13 @@ TEST_F (RollingStateTests, QueuedUpdatesProcessedWhenReinitChanges)
     initial_state: { data: "13 5" }
   )")));
   ExpectState ("13 5", "reinit 1");
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
 
   EXPECT_TRUE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
     initial_state: { data: "25 4" }
   )")));
   ExpectState ("65 5", "reinit 2");
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
 }
 
 TEST_F (RollingStateTests, PartialQueueFailureOnlyRequeuesUnprocessed)
@@ -425,29 +450,33 @@ TEST_F (RollingStateTests, PartialQueueFailureOnlyRequeuesUnprocessed)
       }
   )"));
 
-  /* "sgn 0 alt" is only in the first proof.  It must not be verified more
-     than twice: once on the staging attempt, once when retrying the existing
-     entry.  Requeueing the already-applied proof would verify it a third
-     time.  */
+  /* "sgn 0 alt" is only in the first proof.  Once that proof has been applied
+     to the committed entry, it must not be requeued and thus verified
+     again.  */
   EXPECT_CALL (verifier, RecoverSigner (_, "sgn 0 alt"))
-      .Times (2)
+      .Times (1)
       .WillRepeatedly (Return ("addr 0"));
   EXPECT_CALL (verifier, RecoverSigner (_, "fail sgn"))
       .WillOnce (Throw (std::runtime_error ("injected queued error")))
       .WillOnce (Throw (std::runtime_error ("injected queued error")))
       .WillRepeatedly (Return ("addr 0"));
 
-  /* First attempt uses staging: first proof applies, second proof throws.  */
-  EXPECT_THROW (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
+  /* First attempt commits the on-chain base state, the first proof applies
+     and the second proof throws.  The error is caught, the applied proof
+     stays, and the other one is requeued.  */
+  EXPECT_TRUE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
     initial_state: { data: "25 4" }
-  )")), std::runtime_error);
-  ExpectState ("25 4", "reinit 2");
-
-  /* Retry against the existing entry: first proof applies, second throws.  */
-  EXPECT_THROW (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
-    initial_state: { data: "25 4" }
-  )")), std::runtime_error);
+  )")));
   ExpectState ("35 5", "reinit 2");
+  EXPECT_TRUE (state.HasPendingQueuedUpdates ());
+
+  /* Retry against the existing entry: only the failed proof is still queued,
+     so it throws again (which is caught) and the state does not change.  */
+  EXPECT_FALSE (state.UpdateOnChain (meta2, "25 4", ParseStateProof (R"(
+    initial_state: { data: "25 4" }
+  )")));
+  ExpectState ("35 5", "reinit 2");
+  EXPECT_TRUE (state.HasPendingQueuedUpdates ());
 
   /* The first proof must not have been requeued, and the second one now
      succeeds.  */
@@ -455,6 +484,7 @@ TEST_F (RollingStateTests, PartialQueueFailureOnlyRequeuesUnprocessed)
     initial_state: { data: "25 4" }
   )")));
   ExpectState ("45 6", "reinit 2");
+  EXPECT_FALSE (state.HasPendingQueuedUpdates ());
 }
 
 TEST_F (RollingStateTests, UpdateWithMoveInvalidProof)

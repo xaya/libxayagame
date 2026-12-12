@@ -268,6 +268,64 @@ TEST_F (ProcessOnChainTests, VerificationFailureKeepsOldReinitReadable)
   EXPECT_EQ (GetBoardStates ().GetReinitId (), "new reinit");
 }
 
+TEST_F (ProcessOnChainTests, QueuedUpdateFailureKeepsConsistentSnapshot)
+{
+  ProcessOnChain ("10 5", ValidProof ("10 5"), 10);
+  ASSERT_NE (GetDispute (), nullptr);
+  const int oldVersion = cm.ToJson ()["version"].asInt ();
+
+  /* Queue an off-chain update for a reinit we do not know yet.  */
+  proto::StateProof queued;
+  ASSERT_TRUE (TextFormat::ParseFromString (R"(
+    initial_state: { data: "20 6" }
+    transitions:
+      {
+        move: "2"
+        new_state:
+          {
+            data: "22 7"
+            signatures: "queued sgn"
+          }
+      }
+  )", &queued));
+
+  verifier.SetValid ("queued sgn", "my addr");
+  EXPECT_CALL (verifier, RecoverSigner (_, "queued sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected queued error")))
+      .WillRepeatedly (Return ("my addr"));
+
+  cm.ProcessOffChain ("new reinit", queued);
+
+  proto::ChannelMetadata metaB = meta;
+  metaB.set_reinit ("new reinit");
+
+  const uint256 blockB = SHA256::Hash ("block B");
+  const unsigned heightB = height + 1;
+
+  /* Even though the queued proof fails to verify, the on-chain update must
+     be committed completely, and consistently with our own bookkeeping.  */
+  EXPECT_NO_THROW (cm.ProcessOnChain (blockB, heightB, metaB, "20 6",
+                                      ValidProof ("20 6"), 0));
+
+  const auto json = cm.ToJson ();
+  EXPECT_EQ (json["blockhash"].asString (), blockB.ToHex ());
+  EXPECT_EQ (json["height"].asInt (), static_cast<int> (heightB));
+  EXPECT_EQ (json["version"].asInt (), oldVersion + 1);
+  EXPECT_FALSE (json.isMember ("dispute"));
+
+  EXPECT_EQ (GetLatestState (), "20 6");
+  EXPECT_EQ (GetBoardStates ().GetReinitId (), "new reinit");
+  EXPECT_TRUE (cm.HasPendingQueuedUpdates ());
+
+  /* Retrying the on-chain update (as the feeder does) applies the queued
+     proof and brings us fully in sync.  */
+  EXPECT_NO_THROW (cm.ProcessOnChain (blockB, heightB, metaB, "20 6",
+                                      ValidProof ("20 6"), 0));
+  EXPECT_EQ (GetLatestState (), "22 7");
+  EXPECT_FALSE (cm.HasPendingQueuedUpdates ());
+  EXPECT_EQ (cm.ToJson ()["version"].asInt (), oldVersion + 2);
+}
+
 TEST_F (ProcessOnChainTests, Dispute)
 {
   ProcessOnChain ("0 0", ValidProof ("11 5"), 10);

@@ -25,6 +25,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 using google::protobuf::TextFormat;
@@ -523,6 +524,47 @@ TEST_F (WaitForChangeLoopTests, GetChannelErrorsAreRetried)
 
       EXPECT_EQ (GetLatestState (), "20 6");
       break;
+    }
+}
+
+TEST_F (ChainToChannelFeederTests, PendingQueuedUpdatesRetriedWithoutNewBlock)
+{
+  ProcessOnChain ("10 5", ValidProof ("10 5"), 0);
+
+  /* Queue an off-chain update for a reinit that is not known yet.  */
+  proto::StateProof queued;
+  ASSERT_TRUE (TextFormat::ParseFromString (R"(
+    initial_state: { data: "20 6" }
+    transitions:
+      {
+        move: "2"
+        new_state:
+          {
+            data: "22 7"
+            signatures: "queued sgn"
+          }
+      }
+  )", &queued));
+
+  verifier.SetValid ("queued sgn", "my addr");
+  EXPECT_CALL (verifier, RecoverSigner (testing::_, "queued sgn"))
+      .WillOnce (testing::Throw (std::runtime_error ("injected queued error")))
+      .WillRepeatedly (testing::Return ("my addr"));
+
+  cm.ProcessOffChain ("new reinit", queued);
+
+  meta.set_reinit ("new reinit");
+  gspServer->SetState ("blk B", "up-to-date", "20 6", ValidProof ("20 6"), 0);
+
+  feeder.Start ();
+
+  /* The feeder must retry the queued proof on its own, without waiting for
+     a new block (and without a NotifyChange call).  */
+  unsigned attempts = 0;
+  while (GetLatestState () != "22 7")
+    {
+      SleepSome ();
+      ASSERT_LT (++attempts, 2000);
     }
 }
 

@@ -77,6 +77,11 @@ public:
   std::deque<proto::StateProof> ExtractQueue (const std::string& reinit);
 
   /**
+   * Checks whether there are any updates queued for the given reinit ID.
+   */
+  bool HasUpdates (const std::string& reinit) const;
+
+  /**
    * Returns the current total size.
    */
   size_t
@@ -163,12 +168,13 @@ private:
   std::map<std::string, ReinitData> reinits;
 
   /**
-   * For still unknown reinitialisations, we keep track of a list of
-   * received off-chain updates.  We can't process them when we receive them
-   * (as the reinit state is unknown), but we will process the full list once
-   * the corresponding reinit gets created on chain.
+   * Queued off-chain updates, keyed by reinit ID.  Usually these are for
+   * still unknown reinitialisations (their proofs cannot be verified until
+   * the base state is known on chain).  They can also remain for a known
+   * reinit if processing them failed transiently, in which case they are
+   * retried later.
    */
-  StateUpdateQueue unknownReinitMoves;
+  StateUpdateQueue queuedMovesForReinit;
 
   /** The reinit ID of the current reinitialisation.  */
   std::string reinitId;
@@ -180,15 +186,26 @@ private:
   bool UpdateReinitWithMove (ReinitData& entry, const proto::StateProof& proof);
 
   /**
-   * Processes any queued off-chain updates for the given reinit into the
-   * provided entry.  If processing throws, the failed and remaining updates
-   * are put back into the queue.  For a staging entry that will be discarded,
-   * all extracted updates must be requeued instead.
+   * Internal implementation for processing any queued off-chain updates for
+   * the given reinit into the provided entry.  If processing throws, the
+   * failed and remaining updates are put back into the queue.  Updates that
+   * were applied already are valid and remain in the entry, so they are not
+   * queued again.
    *
-   * Returns true if at least one update changed the state.
+   * Sets changed to true if at least one update changed the state.  This is
+   * updated as we go along, so it is accurate even if processing throws.
    */
-  bool ProcessQueuedUpdates (const std::string& reinit, ReinitData& entry,
-                             bool requeueAllOnFailure);
+  void ProcessQueuedUpdatesInternal (const std::string& reinit,
+                                     ReinitData& entry, bool& changed);
+
+  /**
+   * Processes any queued off-chain updates for the given reinit into the
+   * given entry, logging and swallowing failures instead of propagating
+   * them.  In that case, the failed and remaining updates stay queued and
+   * are retried later (see HasPendingQueuedUpdates).  Returns true if at
+   * least one update changed the state.
+   */
+  bool ProcessQueuedUpdates (const std::string& reinit, ReinitData& entry);
 
 public:
 
@@ -231,12 +248,26 @@ public:
    * that the state proof is valid, and it also updates the "current"
    * reinitialisation to the one seen in the update.
    *
+   * Queued off-chain updates for the new current reinit are processed on
+   * top of the committed on-chain base.  If that fails (e.g. due to a
+   * transient error in signature verification), the error is logged and the
+   * updates are kept queued rather than propagated; the verified on-chain
+   * base remains committed and can be used by the caller.
+   *
    * Returns true if an actual change has been made (i.e. the provided
    * state proof was valid and newer than what we had so far).
    */
   bool UpdateOnChain (const proto::ChannelMetadata& meta,
                       const BoardState& reinitState,
                       const proto::StateProof& proof);
+
+  /**
+   * Checks whether there are queued off-chain updates for the current
+   * reinit that still need to be applied.  This is the case if processing
+   * them failed during an earlier UpdateOnChain call.  They can be retried
+   * by processing the current on-chain state again.
+   */
+  bool HasPendingQueuedUpdates () const;
 
   /**
    * Updates the state for a newly received off-chain state with the

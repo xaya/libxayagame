@@ -257,6 +257,15 @@ public:
                        unsigned disputeHeight);
 
   /**
+   * Checks whether there are queued off-chain updates for the current
+   * reinit that still need to be applied.  This happens if processing them
+   * failed transiently during an earlier on-chain update.  In that case, the
+   * on-chain base state is already committed and consistent; processing the
+   * current on-chain state again retries the queued updates.
+   */
+  bool HasPendingQueuedUpdates () const;
+
+  /**
    * Processes a move made locally, i.e. by the player who runs the channel
    * manager.  This tries to apply the move to the current state, sign the
    * resulting state, build a new state proof, and then broadcast it.

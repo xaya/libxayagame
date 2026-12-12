@@ -278,9 +278,12 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
   LOG_IF (INFO, !exists)
       << "Channel " << channelId.ToHex () << " is now found on-chain";
 
-  /* Update the rolling state first.  This is the only part of an on-chain
-     update that may throw due to verification failures, and it must not
-     publish the channel as existing unless it was initialised successfully.  */
+  /* Update the rolling state first.  This verifies the on-chain base and
+     commits it; failures there must not publish the channel unless it was
+     initialised successfully.  Queued off-chain updates are processed on
+     top of the base, but failures there are kept pending (and retried)
+     rather than propagated, so that the manager can always commit a
+     consistent on-chain snapshot.  */
   boardStates.UpdateOnChain (meta, reinitState, proof);
 
   /* Parse dispute data before mutating the dispute state, so that a failure
@@ -329,6 +332,14 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
     offChainSender->SetParticipants (meta);
 
   ProcessStateUpdate (false);
+}
+
+bool
+ChannelManager::HasPendingQueuedUpdates () const
+{
+  /* If the channel is not on chain, we cannot process queued updates now.
+     They are picked up again once the channel is found on chain.  */
+  return exists && boardStates.HasPendingQueuedUpdates ();
 }
 
 bool

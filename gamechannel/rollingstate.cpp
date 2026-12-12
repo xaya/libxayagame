@@ -13,6 +13,8 @@
 
 #include <glog/logging.h>
 
+#include <exception>
+
 using google::protobuf::util::MessageDifferencer;
 
 namespace xaya
@@ -93,12 +95,19 @@ StateUpdateQueue::ExtractQueue (const std::string& reinit)
   return res;
 }
 
+bool
+StateUpdateQueue::HasUpdates (const std::string& reinit) const
+{
+  const auto mit = updates.find (reinit);
+  return mit != updates.end () && !mit->second.empty ();
+}
+
 /* ************************************************************************** */
 
 RollingState::RollingState (const BoardRules& r, const SignatureVerifier& v,
                             const std::string& gId, const uint256& id)
   : rules(r), verifier(v), gameId(gId), channelId(id),
-    unknownReinitMoves(STATE_UPDATE_QUEUE_SIZE)
+    queuedMovesForReinit(STATE_UPDATE_QUEUE_SIZE)
 {}
 
 const ParsedBoardState&
@@ -203,13 +212,12 @@ RollingState::UpdateReinitWithMove (ReinitData& entry,
   return true;
 }
 
-bool
-RollingState::ProcessQueuedUpdates (const std::string& reinit, ReinitData& entry,
-                                    const bool requeueAllOnFailure)
+void
+RollingState::ProcessQueuedUpdatesInternal (const std::string& reinit,
+                                            ReinitData& entry, bool& changed)
 {
-  auto updateQueue = unknownReinitMoves.ExtractQueue (reinit);
+  auto updateQueue = queuedMovesForReinit.ExtractQueue (reinit);
 
-  bool changed = false;
   size_t i = 0;
   try
     {
@@ -218,13 +226,34 @@ RollingState::ProcessQueuedUpdates (const std::string& reinit, ReinitData& entry
     }
   catch (...)
     {
-      /* For an existing entry, already applied updates remain valid and should
-         not be queued again.  For a staging entry, the caller discards it, so
-         all extracted updates need to be retried.  */
-      const size_t firstToRequeue = requeueAllOnFailure ? 0 : i;
-      for (size_t j = firstToRequeue; j < updateQueue.size (); ++j)
-        unknownReinitMoves.Insert (reinit, updateQueue[j]);
+      /* Updates that were applied already remain valid and should not be
+         queued again.  Only retry the failing and remaining ones.  */
+      for (size_t j = i; j < updateQueue.size (); ++j)
+        queuedMovesForReinit.Insert (reinit, updateQueue[j]);
       throw;
+    }
+}
+
+bool
+RollingState::ProcessQueuedUpdates (const std::string& reinit,
+                                    ReinitData& entry)
+{
+  bool changed = false;
+  try
+    {
+      ProcessQueuedUpdatesInternal (reinit, entry, changed);
+    }
+  catch (const std::exception& exc)
+    {
+      LOG (WARNING)
+          << "Failed to process queued off-chain updates for channel "
+          << channelId.ToHex () << ", will retry: " << exc.what ();
+    }
+  catch (...)
+    {
+      LOG (WARNING)
+          << "Failed to process queued off-chain updates for channel "
+          << channelId.ToHex () << ", will retry";
     }
 
   return changed;
@@ -245,8 +274,9 @@ RollingState::UpdateOnChain (const proto::ChannelMetadata& meta,
 
   /* We keep track of whether or not the reinit ID changed, which we need to
      determine what to return for the case that the ID exists already and our
-     state is not as fresh as the known one.  We only update the state variable
-     reinitId later, after calls that may potentially throw.  */
+     state is not as fresh as the known one.  The reinitId is only updated
+     once the corresponding entry exists in the map, so that the instance
+     remains readable if verification throws.  */
   const std::string newReinitId = meta.reinit ();
   const bool reinitChange = (reinitId != newReinitId);
 
@@ -254,9 +284,11 @@ RollingState::UpdateOnChain (const proto::ChannelMetadata& meta,
       << "Performing on-chain update for channel " << channelId.ToHex ()
       << " and reinitialisation " << EncodeBase64 (newReinitId);
 
-  /* Add a new entry for the reinit map if we don't have the ID yet.  All
-     potentially throwing work is done before the entry is inserted, so that
-     a failure leaves the current state fully initialised and readable.  */
+  /* Add a new entry for the reinit map if we don't have the ID yet.  Build
+     the verified on-chain base state first, then commit it and merge any
+     queued off-chain updates into it.  The on-chain base is ground truth
+     and committed right away; if processing the queued updates fails, that
+     is logged and they are retried later, without undoing the base.  */
   const auto mit = reinits.find (newReinitId);
   if (mit == reinits.end ())
     {
@@ -273,34 +305,15 @@ RollingState::UpdateOnChain (const proto::ChannelMetadata& meta,
           << "Added previously unknown reinitialisation.  Turn count: "
           << entry.latestState->TurnCount ();
 
-      /* Process any queued off-chain updates on a staging entry, so that a
-         failure does not leave a partially-updated entry committed.  The
-         verified on-chain base state remains available either way.  */
-      ReinitData staging;
-      staging.meta
-          = std::make_unique<proto::ChannelMetadata> (*entry.meta);
-      staging.reinitState = entry.reinitState;
-      staging.onChainTurn = entry.onChainTurn;
-      staging.proof = entry.proof;
-      staging.latestState = rules.ParseState (channelId, *staging.meta,
-                                              provenState);
-      CHECK (staging.latestState != nullptr);
+      const auto res = reinits.emplace (newReinitId, std::move (entry));
+      CHECK (res.second);
 
-      try
-        {
-          ProcessQueuedUpdates (newReinitId, staging, true);
-        }
-      catch (...)
-        {
-          /* Keep the verified on-chain state readable, and let the queued
-             updates be retried later.  */
-          reinits.emplace (newReinitId, std::move (entry));
-          reinitId = newReinitId;
-          throw;
-        }
-
-      reinits.emplace (newReinitId, std::move (staging));
+      /* Set the current reinit before processing the queue, so the instance
+         is readable (and the queue can be retried) even if processing
+         fails.  */
       reinitId = newReinitId;
+
+      ProcessQueuedUpdates (newReinitId, res.first->second);
 
       return true;
     }
@@ -331,15 +344,24 @@ RollingState::UpdateOnChain (const proto::ChannelMetadata& meta,
           << "The new state is not fresher than the known one"
           << " with turn count " << currentCnt;
       const bool queuedChanged
-          = ProcessQueuedUpdates (newReinitId, entry, false);
+          = ProcessQueuedUpdates (newReinitId, entry);
       return reinitChange || queuedChanged;
     }
 
   LOG (INFO) << "The new state is fresher, updating";
   entry.proof = proof;
   entry.latestState = std::move (parsed);
-  ProcessQueuedUpdates (newReinitId, entry, false);
+  ProcessQueuedUpdates (newReinitId, entry);
   return true;
+}
+
+bool
+RollingState::HasPendingQueuedUpdates () const
+{
+  if (reinits.empty ())
+    return false;
+
+  return queuedMovesForReinit.HasUpdates (reinitId);
 }
 
 bool
@@ -365,7 +387,7 @@ RollingState::UpdateWithMove (const std::string& updReinit,
       LOG (WARNING)
           << "Off-chain update for channel " << channelId.ToHex ()
           << " has unknown reinitialisation ID: " << EncodeBase64 (updReinit);
-      unknownReinitMoves.Insert (updReinit, proof);
+      queuedMovesForReinit.Insert (updReinit, proof);
       return false;
     }
   ReinitData& entry = mit->second;
