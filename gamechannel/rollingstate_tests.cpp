@@ -244,6 +244,40 @@ TEST_F (RollingStateTests, OnChainUpdate)
   EXPECT_EQ (state.GetOnChainTurnCount (), 5);
 }
 
+TEST_F (RollingStateTests, OnChainUpdateReorgDetachesMove)
+{
+  state.UpdateOnChain (meta1, "13 5", ParseStateProof (R"(
+    initial_state: { data: "13 5" }
+  )"));
+  ExpectState ("13 5", "reinit 1");
+  EXPECT_EQ (state.GetOnChainTurnCount (), 5);
+
+  /* An on-chain update confirming a move that advances the state.  */
+  EXPECT_TRUE (state.UpdateOnChain (meta1, "13 5", ParseStateProof (R"(
+    initial_state: { data: "13 5" }
+    transitions:
+      {
+        move: "50"
+        new_state:
+          {
+            data: "63 6"
+            signatures: "sgn 1"
+          }
+      }
+  )")));
+  ExpectState ("63 6", "reinit 1");
+  EXPECT_EQ (state.GetOnChainTurnCount (), 6);
+
+  /* The move above gets detached again (e.g. through a reorg), so the
+     confirmed on-chain state goes back to the reinitialisation state.
+     The known latest state must be kept though.  */
+  EXPECT_FALSE (state.UpdateOnChain (meta1, "13 5", ParseStateProof (R"(
+    initial_state: { data: "13 5" }
+  )")));
+  ExpectState ("63 6", "reinit 1");
+  EXPECT_EQ (state.GetOnChainTurnCount (), 5);
+}
+
 TEST_F (RollingStateTests, UpdateWithMoveUnknownReinit)
 {
   state.UpdateOnChain (meta1, "13 5", ParseStateProof (R"(

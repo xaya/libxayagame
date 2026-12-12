@@ -747,6 +747,32 @@ TEST_F (PutStateOnChainTests, MultipleUpdates)
   EXPECT_EQ (cm.PutStateOnChain (), txids[1]);
 }
 
+TEST_F (PutStateOnChainTests, ConfirmedResolutionDetachedAgain)
+{
+  const auto txids = ExpectMoves (2, "resolution");
+  ASSERT_EQ (txids.size (), 2);
+
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+
+  /* The latest off-chain state is not on chain yet, so put it there.  */
+  cm.ProcessOffChain ("", ValidProof ("20 7"));
+  EXPECT_EQ (cm.PutStateOnChain (), txids[0]);
+
+  /* The resolution confirms on chain, so the confirmed turn count advances
+     to match the latest state.  */
+  txSender.ClearMempool ();
+  ProcessOnChain ("0 0", ValidProof ("20 7"), 0);
+
+  /* The resolution gets detached again (e.g. through a reorg), so the
+     confirmed on-chain state goes back to the reinit state.  */
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  EXPECT_EQ (GetLatestState (), "20 7");
+
+  /* The latest state is not on chain any more, so putting it there again
+     must send a new resolution.  */
+  EXPECT_EQ (cm.PutStateOnChain (), txids[1]);
+}
+
 /* ************************************************************************** */
 
 using FileDisputeTests = ChannelManagerTests;

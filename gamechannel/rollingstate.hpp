@@ -122,7 +122,11 @@ private:
     /** The initial state for that reinitialisation.  */
     BoardState reinitState;
 
-    /** The turn count for the latest state known on chain.  */
+    /**
+     * The turn count of the currently confirmed on-chain state.  This
+     * reflects the actual chain state, so it can also move backwards when
+     * a move gets detached again (e.g. through a reorg).
+     */
     unsigned onChainTurn;
 
     /** The state proof for the latest state.  */

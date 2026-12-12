@@ -318,11 +318,11 @@ RollingState::UpdateOnChain (const proto::ChannelMetadata& meta,
 
   reinitId = newReinitId;
 
-  if (parsedCnt > entry.onChainTurn)
-    {
-      LOG (INFO) << "Updating on-chain turn count to " << parsedCnt;
-      entry.onChainTurn = parsedCnt;
-    }
+  /* The proof provided here reflects the state that is currently confirmed
+     on chain, so set the turn count accordingly.  This typically moves
+     forward, but can also go backwards in case of a reorg.  */
+  VLOG (1) << "Updating on-chain turn count to " << parsedCnt;
+  entry.onChainTurn = parsedCnt;
 
   const unsigned currentCnt = entry.latestState->TurnCount ();
   if (currentCnt >= parsedCnt)
