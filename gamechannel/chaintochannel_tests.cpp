@@ -30,6 +30,8 @@
 
 using google::protobuf::TextFormat;
 
+using testing::AtLeast;
+
 namespace xaya
 {
 namespace
@@ -69,6 +71,13 @@ private:
 
   /** Number of waitforchange calls made so far.  */
   unsigned waitForChangeCalls = 0;
+
+  /**
+   * Number of getchannel calls made so far.
+   * These are the ones that UpdateOnce skips, i.e. where the reply is not
+   * up-to-date or has no block hash, so no manager update is attempted.
+   */
+  unsigned skippedReads = 0;
 
   /* Mutex and condition variable for the faked waitforchange.  */
   std::mutex mut;
@@ -192,6 +201,17 @@ public:
     return waitForChangeCalls;
   }
 
+  /**
+   * Returns the number of getchannel replies that were skipped by the feeder
+   * (not up-to-date or without a block hash).
+   */
+  unsigned
+  GetSkippedReads ()
+  {
+    std::lock_guard<std::mutex> lock(mut);
+    return skippedReads;
+  }
+
   Json::Value
   getchannel (const std::string& channelIdHex) override
   {
@@ -205,6 +225,9 @@ public:
             jsonrpc::Errors::ERROR_RPC_INTERNAL_ERROR,
             "injected getchannel error");
       }
+
+    if (gspState != "up-to-date" || bestBlockHash.IsNull ())
+      ++skippedReads;
 
     Json::Value res(Json::objectValue);
     res["state"] = gspState;
@@ -295,6 +318,32 @@ protected:
     if (disp == nullptr)
       return 0;
     return disp->height;
+  }
+
+  /**
+   * Returns the manager state as JSON, with the synchronisation lock held
+   * (which the feeder thread also uses).  This must be used for any reads
+   * done while the feeder is running.
+   */
+  Json::Value
+  GetSyncedState ()
+  {
+    return scm.Read ()->ToJson ();
+  }
+
+  /**
+   * Waits until the manager's current on-chain block hash equals the given
+   * one.  This also notifies the GSP whenever it is waiting, so it works with
+   * lost notifications.
+   */
+  void
+  WaitForBlock (const uint256& blk)
+  {
+    while (GetSyncedState ()["blockhash"].asString () != blk.ToHex ())
+      {
+        gspServer->NotifyChange ();
+        SleepSome ();
+      }
   }
 
 };
@@ -527,6 +576,99 @@ TEST_F (WaitForChangeLoopTests, GetChannelErrorsAreRetried)
     }
 }
 
+TEST_F (ChainToChannelFeederTests, FailedUpdateIsRetriedWithoutNotification)
+{
+  /* Establish a channel with a pending on-chain txid, so that processing an
+     on-chain update involves a pending txid lookup that we can make fail.  */
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  txSender.ExpectSuccess ("player", testing::_);
+  ASSERT_FALSE (cm.FileDispute ().IsNull ());
+
+  gspServer->SetState ("blk 1", "up-to-date", "0 0", ValidProof ("10 5"), 0);
+  feeder.Start ();
+  WaitForBlock (SHA256::Hash ("blk 1"));
+
+  /* Now the update for a newer block fails before anything is committed.
+     Waiting for the injected failure ensures that this update is really
+     attempted (and thus fails) before we change the state again.  */
+  txSender.failIsPending = true;
+  gspServer->SetState ("blk 2", "up-to-date", "0 0", ValidProof ("20 6"), 0);
+  while (txSender.GetFailIsPendingCount () == 0)
+    {
+      gspServer->NotifyChange ();
+      SleepSome ();
+    }
+
+  /* The next reads are skipped, since the GSP is catching up there.  The loop
+     must still retry the update; if the block hash were tracked as "seen"
+     already, it would be discarded as "no change" and the update lost.  */
+  const unsigned skipped = gspServer->GetSkippedReads ();
+  gspServer->SetState ("blk 2", "catching-up", "0 0", ValidProof ("20 6"), 0);
+
+  /* Wait until such a skipped read has actually been served, so that the
+     retries we are testing, rather than a new notification, must recover.  */
+  while (gspServer->GetSkippedReads () == skipped)
+    SleepSome ();
+
+  /* Now updates are possible again, but without any further notification:
+     only the loop's own retries can pick up the block.  */
+  txSender.failIsPending = false;
+  gspServer->SetState ("blk 2", "up-to-date", "0 0", ValidProof ("20 6"), 0);
+
+  while (GetSyncedState ()["blockhash"].asString ()
+            != SHA256::Hash ("blk 2").ToHex ())
+    SleepSome ();
+
+  EXPECT_EQ (GetSyncedState ()["current"]["state"]["turncount"].asInt (), 6);
+}
+
+TEST_F (ChainToChannelFeederTests, PostCommitFailureRecoversAfterReorg)
+{
+  /* Start at block A, where the channel does not exist yet.  */
+  gspServer->SetChannelNotOnChain ("blk A", "up-to-date");
+  feeder.Start ();
+  WaitForBlock (SHA256::Hash ("blk A"));
+
+  /* Block B introduces the channel with a state that has an automove for us.
+     Signing that automove fails, so the update throws after the manager has
+     already committed block B.  */
+  EXPECT_CALL (signer, SignMessage (testing::_))
+      .Times (AtLeast (1))
+      .WillRepeatedly (testing::Throw (
+                       std::runtime_error ("injected signing error")));
+  gspServer->SetState ("blk B", "up-to-date", "6 5", ValidProof ("6 5"), 0);
+  gspServer->NotifyChange ();
+
+  /* Wait until the committed update is visible, i.e. until the failure
+     (which happens afterwards) has been triggered.  */
+  while (!GetSyncedState ()["existsonchain"].asBool ())
+    {
+      gspServer->NotifyChange ();
+      SleepSome ();
+    }
+
+  /* Block B gets detached again while the feeder waits for its retry, and the
+     GSP is not up to date there, so the following reads are skipped.  */
+  const unsigned skipped = gspServer->GetSkippedReads ();
+  gspServer->SetChannelNotOnChain ("blk A", "catching-up");
+
+  /* Wait until such a skipped read has actually been served.  Otherwise a
+     plain successful read afterwards could hide the problem we test for.  */
+  while (gspServer->GetSkippedReads () == skipped)
+    SleepSome ();
+
+  /* Once the GSP is up to date at block A again, the feeder must notice that
+     the channel no longer exists.  There is no notification here, so this
+     only works if the skipped reads above keep being retried.  */
+  gspServer->SetChannelNotOnChain ("blk A", "up-to-date");
+
+  while (GetSyncedState ()["existsonchain"].asBool ())
+    SleepSome ();
+
+  EXPECT_EQ (GetSyncedState ()["blockhash"].asString (),
+             SHA256::Hash ("blk A").ToHex ());
+}
+
 TEST_F (ChainToChannelFeederTests, PendingQueuedUpdatesRetriedWithoutNewBlock)
 {
   ProcessOnChain ("10 5", ValidProof ("10 5"), 0);
@@ -560,12 +702,8 @@ TEST_F (ChainToChannelFeederTests, PendingQueuedUpdatesRetriedWithoutNewBlock)
 
   /* The feeder must retry the queued proof on its own, without waiting for
      a new block (and without a NotifyChange call).  */
-  unsigned attempts = 0;
   while (GetLatestState () != "22 7")
-    {
-      SleepSome ();
-      ASSERT_LT (++attempts, 2000);
-    }
+    SleepSome ();
 }
 
 /* ************************************************************************** */

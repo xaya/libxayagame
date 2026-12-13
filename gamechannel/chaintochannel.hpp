@@ -1,4 +1,4 @@
-// Copyright (C) 2018-2022 The Xaya developers
+// Copyright (C) 2018-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -43,16 +43,33 @@ private:
   std::atomic<bool> stopLoop;
 
   /**
-   * The last block hash to which we updated the channel manager.  This is
-   * only accessed from the loop thread (and the constructor).
+   * The last block hash that was successfully applied to the channel manager.
+   * Note that this is not the last hash that was merely seen from the GSP:
+   * if processing an update fails, this keeps the value that we are actually
+   * up-to-date for, so that the update can be retried.
+   * This is only accessed from the loop thread (and the constructor).
    */
   uint256 lastBlock;
 
   /**
+   * Set if an update attempt failed.  An exception may be thrown after the
+   * manager has already been updated (e.g. if signing an automove fails in
+   * the post-update work), so the failed block is not necessarily the block
+   * the manager is actually at.  While this is set, reads that are skipped
+   * by the GSP keep being retried; it is only cleared once an update was
+   * applied successfully, which reconciles our state with the GSP again.
+   * This is only accessed from the loop thread (and the constructor).
+   */
+  bool needsRefresh = false;
+
+  /**
    * Queries the GSP for the current state and updates the ChannelManager
    * and lastBlock from the result.
+   *
+   * Returns true if the GSP reported a block that could not be applied yet,
+   * i.e. the loop must retry its update rather than wait for a change.
    */
-  void UpdateOnce ();
+  bool UpdateOnce ();
 
   /**
    * Runs the main loop.  This is the function executed by the loop
