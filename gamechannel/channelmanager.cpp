@@ -139,6 +139,9 @@ ChannelManager::ProcessAutoMoves ()
       LOG (INFO) << "Found automove: " << mv;
       CHECK (ApplyLocalMove (mv));
       pendingBroadcast = true;
+      /* A move was applied, so the post-update work is due even if the
+         next iteration fails (e.g. the next signature throws).  */
+      pendingStateUpdate = true;
       found = true;
     }
 
@@ -175,10 +178,14 @@ ChannelManager::ProcessStateUpdate (bool broadcast)
 {
   pendingStateUpdate = true;
 
-  if (ProcessAutoMoves ())
-    broadcast = true;
-
+  /* Remember the intent to broadcast before running any fallible work.  If
+     the automove chain throws (e.g. due to a transient signing error), the
+     state accepted here must still be broadcast by a later retry, even if no
+     further automove is found then.  */
   if (broadcast)
+    pendingBroadcast = true;
+
+  if (ProcessAutoMoves ())
     pendingBroadcast = true;
 
   /* On-chain recovery must not be blocked by a failed off-chain broadcast.

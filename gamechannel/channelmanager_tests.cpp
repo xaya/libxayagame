@@ -658,6 +658,50 @@ TEST_F (TriggerAutoMovesTests, RetriesPendingStateUpdate)
   EXPECT_EQ (GetLatestState (), "10 6");
 }
 
+TEST_F (TriggerAutoMovesTests, BroadcastsLocalMoveAfterFailedAutomove)
+{
+  EXPECT_CALL (signer, SignMessage (_))
+      .WillOnce (Return ("sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected signing error")))
+      .WillRepeatedly (Return ("sgn"));
+
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  EXPECT_THROW (cm.ProcessLocalMove ("6"), std::runtime_error);
+  EXPECT_EQ (GetLatestState (), "16 6");
+
+  /* The local move was accepted and signed, but its automove failed.  Even
+     though no automove is available any more, the pending state update must
+     broadcast the local move rather than forgetting about it.  */
+  game.channel.SetAutomovesEnabled (false);
+  ExpectOneBroadcast ("16 6");
+  EXPECT_NO_THROW (cm.TriggerAutoMoves ());
+  EXPECT_EQ (GetLatestState (), "16 6");
+}
+
+TEST_F (TriggerAutoMovesTests, RunsPostUpdateAfterMidChainFailure)
+{
+  game.channel.SetAutomovesEnabled (false);
+  ProcessOnChain ("0 0", ValidProof ("16 6"), 0);
+  const int oldVersion = cm.GetStateVersion ();
+
+  EXPECT_CALL (signer, SignMessage (_))
+      .WillOnce (Return ("sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected signing error")))
+      .WillRepeatedly (Return ("sgn"));
+
+  game.channel.SetAutomovesEnabled (true);
+  EXPECT_THROW (cm.TriggerAutoMoves (), std::runtime_error);
+  EXPECT_EQ (GetLatestState (), "18 7");
+
+  /* The retry finds no further automove, but must still run the post-update
+     work (in particular the notification) for the move that was applied.  */
+  game.channel.SetAutomovesEnabled (false);
+  ExpectOneBroadcast ("18 7");
+  EXPECT_NO_THROW (cm.TriggerAutoMoves ());
+  EXPECT_EQ (GetLatestState (), "18 7");
+  EXPECT_EQ (cm.GetStateVersion (), oldVersion + 1);
+}
+
 /* ************************************************************************** */
 
 class MaybeOnChainMoveTests : public ChannelManagerTests
