@@ -465,7 +465,17 @@ Game::BlockAttach (const std::string& id, const Json::Value& data,
       << "Reached target block " << targetBlock.ToHex ()
       << ", pausing sync for now";
 
-  if (state == State::UP_TO_DATE && pending != nullptr)
+  /* If the attach was not accepted, the pending state may be based on a
+     different confirmed block context.  Discard it rather than forwarding
+     the rejected change.  */
+  if (!attached && pending != nullptr)
+    {
+      PendingStateChangeNotifier notifier(*this);
+      pending->Invalidate ();
+    }
+
+  /* Only forward accepted block changes to the pending processor.  */
+  if (attached && state == State::UP_TO_DATE && pending != nullptr)
     {
       /* The notifier fires on scope exit, so the cache is invalidated and
          waiters are woken even if the processor callback throws.  */
@@ -606,7 +616,17 @@ Game::BlockDetach (const std::string& id, const Json::Value& data,
       << "Reached target block " << targetBlock.ToHex ()
       << ", pausing sync for now";
 
-  if (state == State::UP_TO_DATE && pending != nullptr)
+  /* If the detach was not accepted, the pending state may be based on a
+     different confirmed block context.  Discard it rather than forwarding
+     the rejected change.  */
+  if (!detached && pending != nullptr)
+    {
+      PendingStateChangeNotifier notifier(*this);
+      pending->Invalidate ();
+    }
+
+  /* Only forward accepted detach changes to the pending processor.  */
+  if (detached && state == State::UP_TO_DATE && pending != nullptr)
     {
       /* The height passed to the PendingMoveProcessor should be the "confirmed"
          height for processing moves, which means that it is one less than the

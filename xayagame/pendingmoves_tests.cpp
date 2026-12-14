@@ -12,6 +12,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <stdexcept>
+
 namespace xaya
 {
 namespace
@@ -37,6 +39,9 @@ private:
    */
   Json::Value data;
 
+  /** Whether BeginReadContext() throws.  */
+  bool throwInBegin = false;
+
 protected:
 
   void
@@ -44,6 +49,13 @@ protected:
   {
     data = Json::Value (Json::objectValue);
     data["names"] = Json::Value (Json::objectValue);
+  }
+
+  void
+  BeginReadContext () override
+  {
+    if (throwInBegin)
+      throw std::runtime_error ("BeginReadContext failed");
   }
 
   void
@@ -69,6 +81,12 @@ public:
     : data(Json::objectValue)
   {
     data["names"] = Json::Value (Json::objectValue);
+  }
+
+  void
+  SetThrowInBegin (const bool v)
+  {
+    throwInBegin = v;
   }
 
   Json::Value
@@ -258,6 +276,96 @@ TEST_F (PendingMovesTests, DetachedBlock)
   })"));
 }
 
+TEST_F (PendingMovesTests, DetachedBlockGroupedMoves)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+  proc.ProcessAttachedBlock ("", BlockJson (11, {}));
+
+  const std::string txid = SHA256::Hash ("grouped").ToHex ();
+  auto mv1 = MoveJson ("foo", "a");
+  mv1["txid"] = txid;
+  auto mv2 = MoveJson ("bar", "b");
+  mv2["txid"] = txid;
+
+  SetMempool ({"grouped"});
+  proc.ProcessDetachedBlock ("old", BlockJson (11, {mv1, mv2}));
+
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "old",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"],
+        "bar": ["b"]
+      }
+  })"));
+
+  /* The grouped transaction is already known and should be ignored.  */
+  proc.ProcessTx ("old", MoveJson ("grouped", {{"foo", "a"}, {"bar", "b"}}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "old",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"],
+        "bar": ["b"]
+      }
+  })"));
+}
+
+TEST_F (PendingMovesTests, Invalidate)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+
+  SetMempool ({"a"});
+  proc.ProcessTx ("state", MoveJson ("foo", "a"));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "state",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"]
+      }
+  })"));
+
+  /* Invalidation clears the current pending state and block queue, but keeps
+     the known txids so that they can be rebuilt on the next attach.  */
+  proc.Invalidate ();
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+
+  proc.ProcessAttachedBlock ("new", BlockJson (11, {}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "new",
+    "height": 11,
+    "names":
+      {
+        "foo": ["a"]
+      }
+  })"));
+}
+
+TEST_F (PendingMovesTests, DetachedBlockMismatchWithMoves)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+  proc.ProcessAttachedBlock ("", BlockJson (11, {}));
+
+  const std::string txid = SHA256::Hash ("mismatch").ToHex ();
+  auto mv1 = MoveJson ("foo", "m");
+  mv1["txid"] = txid;
+  auto mv2 = MoveJson ("bar", "n");
+  mv2["txid"] = txid;
+
+  SetMempool ({"mismatch"});
+  proc.ProcessDetachedBlock ("old", BlockJson (15, {mv1, mv2}));
+
+  /* The detached block does not match our block queue, so the pending state
+     must be invalidated and the moves must not be recorded.  */
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+
+  proc.ProcessAttachedBlock ("after", BlockJson (16, {}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+}
+
 TEST_F (PendingMovesTests, ArrayMove)
 {
   proc.ProcessAttachedBlock ("", BlockJson (10, {}));
@@ -407,6 +515,31 @@ TEST_F (PendingMovesTests, DetachedBlockQueueMismatch)
   proc.ProcessDetachedBlock ("old", BlockJson (15, {}));
   proc.ProcessTx ("old", MoveJson ("foo", "a"));
   EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+}
+
+TEST_F (PendingMovesTests, BeginReadContextThrows)
+{
+  /* Establish an initial block so that a read context will be set up for
+     subsequent pending moves.  */
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+
+  proc.SetThrowInBegin (true);
+  EXPECT_THROW (proc.ProcessTx ("state", MoveJson ("foo", "a")),
+                std::runtime_error);
+
+  /* The failed context must have been unwound, so the next operation can
+     establish a fresh read context.  */
+  proc.SetThrowInBegin (false);
+  proc.ProcessTx ("state", MoveJson ("foo", "b"));
+
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "state",
+    "height": 10,
+    "names":
+      {
+        "foo": ["b"]
+      }
+  })"));
 }
 
 TEST_F (PendingMovesTests, BlockQueuePruning)

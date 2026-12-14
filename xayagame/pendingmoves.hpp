@@ -158,6 +158,14 @@ public:
   PendingMoveProcessor () = default;
 
   /**
+   * Invalidates the current pending state and confirmed-block queue.
+   * The known pending moves are kept, so that a future Reset can re-match
+   * them against the mempool once a new confirmed-block context is set up.
+   * Pending move processing is paused until then.
+   */
+  void Invalidate ();
+
+  /**
    * Processes a newly attached block.  This checks the current mempool
    * of Xaya Core and then rebuilds the pending state based on known moves
    * that are still in the mempool.
