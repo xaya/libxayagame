@@ -139,6 +139,9 @@ ChannelManager::ProcessAutoMoves ()
       LOG (INFO) << "Found automove: " << mv;
       CHECK (ApplyLocalMove (mv));
       pendingBroadcast = true;
+      /* A move was applied, so the post-update work is due even if the
+         next iteration fails (e.g. the next signature throws).  */
+      pendingStateUpdate = true;
       found = true;
     }
 
@@ -175,10 +178,14 @@ ChannelManager::ProcessStateUpdate (bool broadcast)
 {
   pendingStateUpdate = true;
 
-  if (ProcessAutoMoves ())
-    broadcast = true;
-
+  /* Remember the intent to broadcast before running any fallible work.  If
+     the automove chain throws (e.g. due to a transient signing error), the
+     state accepted here must still be broadcast by a later retry, even if no
+     further automove is found then.  */
   if (broadcast)
+    pendingBroadcast = true;
+
+  if (ProcessAutoMoves ())
     pendingBroadcast = true;
 
   /* On-chain recovery must not be blocked by a failed off-chain broadcast.
@@ -275,12 +282,28 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
                                 const proto::StateProof& proof,
                                 const unsigned disputeHeight)
 {
-  LOG_IF (INFO, !exists)
-      << "Channel " << channelId.ToHex () << " is now found on-chain";
+  /* Stage all fallible work before mutating any manager state.  The pending
+     txid lookups perform RPC calls and may throw transiently; running them
+     first keeps the manager in its previous coherent snapshot and leaves the
+     update retryable if they fail.  */
+  uint256 newPendingPutStateOnChain = pendingPutStateOnChain;
+  uint256 newPendingDispute = pendingDispute;
+  ResetMinedTxid (onChainSender, newPendingPutStateOnChain);
+  ResetMinedTxid (onChainSender, newPendingDispute);
 
-  /* Update the rolling state first.  This is the only part of an on-chain
-     update that may throw due to verification failures, and it must not
-     publish the channel as existing unless it was initialised successfully.  */
+  uint256 newPendingResolution;
+  newPendingResolution.SetNull ();
+  if (disputeHeight != 0 && dispute != nullptr)
+    {
+      newPendingResolution = dispute->pendingResolution;
+      ResetMinedTxid (onChainSender, newPendingResolution);
+    }
+
+  /* Update the rolling state.  This verifies the on-chain base and commits
+     it; failures there must not publish the channel unless it was initialised
+     successfully.  Queued off-chain updates are processed on top of the base,
+     but failures there are kept pending (and retried) rather than propagated,
+     so that the manager can always commit a consistent on-chain snapshot.  */
   boardStates.UpdateOnChain (meta, reinitState, proof);
 
   /* Parse dispute data before mutating the dispute state, so that a failure
@@ -293,11 +316,15 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
       CHECK (disputedState != nullptr);
     }
 
+  /* All fallible work has succeeded, so commit the new manager state in one
+     infallible block.  */
+  LOG_IF (INFO, !exists)
+      << "Channel " << channelId.ToHex () << " is now found on-chain";
+
   blockHash = blk;
   onChainHeight = h;
-
-  ResetMinedTxid (onChainSender, pendingPutStateOnChain);
-  ResetMinedTxid (onChainSender, pendingDispute);
+  pendingPutStateOnChain = newPendingPutStateOnChain;
+  pendingDispute = newPendingDispute;
   exists = true;
 
   if (disputeHeight == 0)
@@ -317,7 +344,7 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
         }
 
       dispute->height = disputeHeight;
-      ResetMinedTxid (onChainSender, dispute->pendingResolution);
+      dispute->pendingResolution = newPendingResolution;
 
       dispute->turn = disputedState->WhoseTurn ();
       dispute->count = disputedState->TurnCount ();
@@ -329,6 +356,14 @@ ChannelManager::ProcessOnChain (const uint256& blk, const unsigned h,
     offChainSender->SetParticipants (meta);
 
   ProcessStateUpdate (false);
+}
+
+bool
+ChannelManager::HasPendingQueuedUpdates () const
+{
+  /* If the channel is not on chain, we cannot process queued updates now.
+     They are picked up again once the channel is found on chain.  */
+  return exists && boardStates.HasPendingQueuedUpdates ();
 }
 
 bool

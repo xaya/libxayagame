@@ -1,4 +1,4 @@
-// Copyright (C) 2022 The Xaya developers
+// Copyright (C) 2022-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -15,6 +15,7 @@
 
 #include <gmock/gmock.h>
 
+#include <atomic>
 #include <queue>
 #include <string>
 #include <vector>
@@ -132,6 +133,29 @@ public:
    * Clears the internal mempool, simulating a block being mined.
    */
   void ClearMempool ();
+
+  /**
+   * If set, IsPending throws an exception instead of returning.  This can be
+   * used to simulate a transient RPC failure in the wallet.  It is atomic, as
+   * tests may set it while a feeder thread is using this instance.
+   */
+  std::atomic<bool> failIsPending{false};
+
+  /**
+   * Counts how many injected IsPending failures were actually thrown.  Tests
+   * can wait for this to be incremented, so that they know an injection was
+   * really triggered rather than racing on the flag being set.
+   */
+  mutable std::atomic<unsigned> failIsPendingCount{0};
+
+  /**
+   * Returns the number of injected IsPending failures that have been thrown.
+   */
+  unsigned
+  GetFailIsPendingCount () const
+  {
+    return failIsPendingCount.load ();
+  }
 
   MOCK_METHOD (uint256, SendRawMove,
                (const std::string&, const std::string&), (override));

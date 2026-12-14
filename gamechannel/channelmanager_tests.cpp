@@ -268,6 +268,64 @@ TEST_F (ProcessOnChainTests, VerificationFailureKeepsOldReinitReadable)
   EXPECT_EQ (GetBoardStates ().GetReinitId (), "new reinit");
 }
 
+TEST_F (ProcessOnChainTests, QueuedUpdateFailureKeepsConsistentSnapshot)
+{
+  ProcessOnChain ("10 5", ValidProof ("10 5"), 10);
+  ASSERT_NE (GetDispute (), nullptr);
+  const int oldVersion = cm.ToJson ()["version"].asInt ();
+
+  /* Queue an off-chain update for a reinit we do not know yet.  */
+  proto::StateProof queued;
+  ASSERT_TRUE (TextFormat::ParseFromString (R"(
+    initial_state: { data: "20 6" }
+    transitions:
+      {
+        move: "2"
+        new_state:
+          {
+            data: "22 7"
+            signatures: "queued sgn"
+          }
+      }
+  )", &queued));
+
+  verifier.SetValid ("queued sgn", "my addr");
+  EXPECT_CALL (verifier, RecoverSigner (_, "queued sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected queued error")))
+      .WillRepeatedly (Return ("my addr"));
+
+  cm.ProcessOffChain ("new reinit", queued);
+
+  proto::ChannelMetadata metaB = meta;
+  metaB.set_reinit ("new reinit");
+
+  const uint256 blockB = SHA256::Hash ("block B");
+  const unsigned heightB = height + 1;
+
+  /* Even though the queued proof fails to verify, the on-chain update must
+     be committed completely, and consistently with our own bookkeeping.  */
+  EXPECT_NO_THROW (cm.ProcessOnChain (blockB, heightB, metaB, "20 6",
+                                      ValidProof ("20 6"), 0));
+
+  const auto json = cm.ToJson ();
+  EXPECT_EQ (json["blockhash"].asString (), blockB.ToHex ());
+  EXPECT_EQ (json["height"].asInt (), static_cast<int> (heightB));
+  EXPECT_EQ (json["version"].asInt (), oldVersion + 1);
+  EXPECT_FALSE (json.isMember ("dispute"));
+
+  EXPECT_EQ (GetLatestState (), "20 6");
+  EXPECT_EQ (GetBoardStates ().GetReinitId (), "new reinit");
+  EXPECT_TRUE (cm.HasPendingQueuedUpdates ());
+
+  /* Retrying the on-chain update (as the feeder does) applies the queued
+     proof and brings us fully in sync.  */
+  EXPECT_NO_THROW (cm.ProcessOnChain (blockB, heightB, metaB, "20 6",
+                                      ValidProof ("20 6"), 0));
+  EXPECT_EQ (GetLatestState (), "22 7");
+  EXPECT_FALSE (cm.HasPendingQueuedUpdates ());
+  EXPECT_EQ (cm.ToJson ()["version"].asInt (), oldVersion + 2);
+}
+
 TEST_F (ProcessOnChainTests, Dispute)
 {
   ProcessOnChain ("0 0", ValidProof ("11 5"), 10);
@@ -287,6 +345,35 @@ TEST_F (ProcessOnChainTests, TriggersResolutionn)
   ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
   cm.ProcessOffChain ("", ValidProof ("12 6"));
   ProcessOnChain ("0 0", ValidProof ("10 5"), 1);
+}
+
+TEST_F (ProcessOnChainTests, PendingLookupFailureKeepsStateUnmodified)
+{
+  /* Establish a pending put-on-chain txid.  */
+  const auto txid = ExpectMove ("resolution");
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  cm.ProcessOffChain ("", ValidProof ("12 6"));
+  cm.PutStateOnChain ();
+
+  const Json::Value before = cm.ToJson ();
+  ASSERT_TRUE (before["pending"].isMember ("putstateonchain"));
+
+  /* Make the pending lookup throw, and process a new on-chain update that
+     would otherwise change the manager state.  */
+  txSender.failIsPending = true;
+
+  const uint256 blockB = SHA256::Hash ("block B");
+  const unsigned heightB = height + 1;
+  EXPECT_THROW (cm.ProcessOnChain (blockB, heightB, meta, "20 7",
+                                   ValidProof ("20 7"), 0),
+                std::runtime_error);
+
+  /* Nothing may have been published; in particular the pending txid must
+     still be recorded unchanged.  */
+  EXPECT_EQ (cm.ToJson (), before);
+  EXPECT_TRUE (cm.ToJson ()["pending"].isMember ("putstateonchain"));
+  EXPECT_EQ (cm.ToJson ()["pending"]["putstateonchain"].asString (),
+             txid.ToHex ());
 }
 
 /* ************************************************************************** */
@@ -569,6 +656,50 @@ TEST_F (TriggerAutoMovesTests, RetriesPendingStateUpdate)
 
   EXPECT_NO_THROW (cm.TriggerAutoMoves ());
   EXPECT_EQ (GetLatestState (), "10 6");
+}
+
+TEST_F (TriggerAutoMovesTests, BroadcastsLocalMoveAfterFailedAutomove)
+{
+  EXPECT_CALL (signer, SignMessage (_))
+      .WillOnce (Return ("sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected signing error")))
+      .WillRepeatedly (Return ("sgn"));
+
+  ProcessOnChain ("0 0", ValidProof ("10 5"), 0);
+  EXPECT_THROW (cm.ProcessLocalMove ("6"), std::runtime_error);
+  EXPECT_EQ (GetLatestState (), "16 6");
+
+  /* The local move was accepted and signed, but its automove failed.  Even
+     though no automove is available any more, the pending state update must
+     broadcast the local move rather than forgetting about it.  */
+  game.channel.SetAutomovesEnabled (false);
+  ExpectOneBroadcast ("16 6");
+  EXPECT_NO_THROW (cm.TriggerAutoMoves ());
+  EXPECT_EQ (GetLatestState (), "16 6");
+}
+
+TEST_F (TriggerAutoMovesTests, RunsPostUpdateAfterMidChainFailure)
+{
+  game.channel.SetAutomovesEnabled (false);
+  ProcessOnChain ("0 0", ValidProof ("16 6"), 0);
+  const int oldVersion = cm.GetStateVersion ();
+
+  EXPECT_CALL (signer, SignMessage (_))
+      .WillOnce (Return ("sgn"))
+      .WillOnce (Throw (std::runtime_error ("injected signing error")))
+      .WillRepeatedly (Return ("sgn"));
+
+  game.channel.SetAutomovesEnabled (true);
+  EXPECT_THROW (cm.TriggerAutoMoves (), std::runtime_error);
+  EXPECT_EQ (GetLatestState (), "18 7");
+
+  /* The retry finds no further automove, but must still run the post-update
+     work (in particular the notification) for the move that was applied.  */
+  game.channel.SetAutomovesEnabled (false);
+  ExpectOneBroadcast ("18 7");
+  EXPECT_NO_THROW (cm.TriggerAutoMoves ());
+  EXPECT_EQ (GetLatestState (), "18 7");
+  EXPECT_EQ (cm.GetStateVersion (), oldVersion + 1);
 }
 
 /* ************************************************************************** */

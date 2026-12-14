@@ -61,20 +61,34 @@ template <typename Proto>
 
 } // anonymous namespace
 
-void
+bool
 ChainToChannelFeeder::UpdateOnce ()
 {
   const auto data = rpc.getchannel (channelIdHex);
+
+  /* Parse the block hash that the GSP reports before anything else, so that
+     the loop can still tell whether it is up-to-date if the update does not
+     get applied (e.g. because the GSP is catching up).  Note that this does
+     not touch lastBlock yet: only an update that was actually applied counts
+     for that, otherwise a failure would make the retry be discarded as
+     "no change" by waitforchange.  */
+  uint256 newBlock;
+  newBlock.SetNull ();
+  const auto& newBlockVal = data["blockhash"];
+  if (!newBlockVal.isNull ())
+    {
+      CHECK (newBlockVal.isString ());
+      CHECK (newBlock.FromHex (newBlockVal.asString ()));
+    }
 
   if (data["state"] != "up-to-date")
     {
       LOG (WARNING)
           << "Channel GSP is in state " << data["state"]
           << ", not updating channel";
-      return;
+      return needsRefresh || (!newBlock.IsNull () && newBlock != lastBlock);
     }
 
-  const auto& newBlockVal = data["blockhash"];
   if (newBlockVal.isNull ())
     {
       /* This will typically not happen, since we already check the return
@@ -83,17 +97,15 @@ ChainToChannelFeeder::UpdateOnce ()
          existing state gets detached between the waitforchange call and when
          we call getchannel.  */
       LOG (WARNING) << "GSP has no current state yet";
-      return;
+      return needsRefresh;
     }
-  CHECK (newBlockVal.isString ());
-  CHECK (lastBlock.FromHex (newBlockVal.asString ()));
 
   const auto& heightVal = data["height"];
   CHECK (heightVal.isUInt ());
   const unsigned height = heightVal.asUInt ();
 
   LOG (INFO)
-      << "New on-chain best block: " << lastBlock.ToHex ()
+      << "New on-chain best block: " << newBlock.ToHex ()
       << " at height " << height;
 
   const auto& channel = data["channel"];
@@ -101,8 +113,10 @@ ChainToChannelFeeder::UpdateOnce ()
     {
       LOG (INFO) << "Channel " << channelIdHex << " is not known on-chain";
       auto cmLocked = manager.Access ();
-      cmLocked->ProcessOnChainNonExistant (lastBlock, height);
-      return;
+      cmLocked->ProcessOnChainNonExistant (newBlock, height);
+      lastBlock = newBlock;
+      needsRefresh = false;
+      return false;
     }
   CHECK (channel.isObject ());
 
@@ -123,9 +137,13 @@ ChainToChannelFeeder::UpdateOnce ()
     }
 
   auto cmLocked = manager.Access ();
-  cmLocked->ProcessOnChain (lastBlock, height, meta, reinitState,
+  cmLocked->ProcessOnChain (newBlock, height, meta, reinitState,
                             proof, disputeHeight);
+  lastBlock = newBlock;
+  needsRefresh = false;
   LOG (INFO) << "Updated channel from on-chain state: " << channelIdHex;
+
+  return false;
 }
 
 void
@@ -133,14 +151,43 @@ ChainToChannelFeeder::RunLoop ()
 {
   while (!stopLoop)
     {
+      bool retry = false;
+
       try
         {
-          UpdateOnce ();
+          const bool pending = UpdateOnce ();
+
+          /* If processing queued off-chain updates failed during the
+             on-chain update, retry.  This must happen even if no new block
+             arrives, so we do not wait in waitforchange in that case.  */
+          if (manager.Read ()->HasPendingQueuedUpdates ())
+            {
+              VLOG (1) << "Retrying pending queued off-chain updates";
+              retry = true;
+            }
+
+          /* Likewise if the GSP reported a block that we could not apply yet
+             (because the update failed or was skipped).  Waiting in
+             waitforchange would return that same block immediately, and the
+             update would be lost until the next block arrives.  */
+          if (pending)
+            retry = true;
         }
       catch (const std::exception& exc)
         {
           LOG (WARNING)
               << "Failed to update channel from GSP, retrying: " << exc.what ();
+          retry = true;
+
+          /* The exception may have occurred after the manager was updated
+             already, so we cannot know which block the manager is at.  Keep
+             retrying skipped reads until an update is applied successfully,
+             as otherwise a reorg back to our old block would go unnoticed.  */
+          needsRefresh = true;
+        }
+
+      if (retry)
+        {
           std::this_thread::sleep_for (RETRY_DELAY);
           continue;
         }

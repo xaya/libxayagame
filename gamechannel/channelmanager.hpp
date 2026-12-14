@@ -110,7 +110,10 @@ private:
   /**
    * Set if the latest state still needs to be broadcast off-chain.  This is
    * kept set until SendNewState returns successfully, so that a failed
-   * broadcast is retried on the next state update.
+   * broadcast is retried on the next state update.  The intent to broadcast
+   * is latched before any fallible work is done, so that e.g. a failed
+   * automove cannot make us forget about a state that already needs to be
+   * broadcast.
    */
   bool pendingBroadcast = false;
 
@@ -118,7 +121,9 @@ private:
    * Set while a state update is being processed, and cleared only after the
    * post-update work (in particular automoves) has completed successfully.
    * If processing throws, this remains set so that a later input can retry
-   * the pending update.
+   * the pending update.  It is also set as soon as an automove has been
+   * applied, even outside of ProcessStateUpdate, so that the post-update
+   * work is retried if the automove chain fails afterwards.
    */
   bool pendingStateUpdate = false;
 
@@ -193,8 +198,10 @@ private:
    * this performs automoves, resolves disputes and notifies the OpenChannel
    * and WaitForChange listeners about a new change.
    *
-   * If automoves were found or broadcast is true, then it also broadcasts
-   * the new state to the off-chain channel.  This happens after the on-chain
+   * The intent to broadcast is latched before the fallible processing, so
+   * that a failure (e.g. in an automove signature) does not lose it.  If
+   * automoves were found or broadcast is true, then the new state is also
+   * broadcast to the off-chain channel.  This happens after the on-chain
    * recovery and notification, and a failed broadcast is only logged.
    */
   void ProcessStateUpdate (bool broadcast);
@@ -257,6 +264,15 @@ public:
                        unsigned disputeHeight);
 
   /**
+   * Checks whether there are queued off-chain updates for the current
+   * reinit that still need to be applied.  This happens if processing them
+   * failed transiently during an earlier on-chain update.  In that case, the
+   * on-chain base state is already committed and consistent; processing the
+   * current on-chain state again retries the queued updates.
+   */
+  bool HasPendingQueuedUpdates () const;
+
+  /**
    * Processes a move made locally, i.e. by the player who runs the channel
    * manager.  This tries to apply the move to the current state, sign the
    * resulting state, build a new state proof, and then broadcast it.
@@ -269,6 +285,10 @@ public:
    * be called if some external change causes automoves to be potentially
    * available (e.g. some user input was made that was not directly a move
    * but affects the automoves logic).
+   *
+   * If the automove chain fails halfway, the moves applied so far are kept
+   * and a later call retries the pending post-update work for them (in
+   * particular the broadcast and the state-change notification).
    */
   void TriggerAutoMoves ();
 
