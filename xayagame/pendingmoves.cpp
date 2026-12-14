@@ -180,6 +180,14 @@ PendingMoveProcessor::Reset (const GameStateData& state)
 }
 
 void
+PendingMoveProcessor::Invalidate ()
+{
+  CHECK (ctx == nullptr);
+  blockQueue.clear ();
+  Clear ();
+}
+
+void
 PendingMoveProcessor::ProcessAttachedBlock (const GameStateData& state,
                                             const Json::Value& blockData)
 {
@@ -209,16 +217,35 @@ void
 PendingMoveProcessor::ProcessDetachedBlock (const GameStateData& state,
                                             const Json::Value& blockData)
 {
-  /* We want to insert moves from the detached block into our map of
-     known moves, so that we can process them in case they are later on still
-     in Xaya Core's mempool.  */
   const auto& mvArray = blockData["moves"];
   CHECK (mvArray.isArray ());
 
-  /* Group the moves by txid, as a single transaction may have triggered
-     multiple moves.  The grouped values use the same representation as
-     ProcessTx and AddMoveOrMoves expect: either a single move object or
-     an array of move objects sharing the same txid.  */
+  VLOG (1)
+      << "Updating pending state for detached block "
+      << blockData["block"]["hash"].asString () << ": "
+      << mvArray.size () << " moves unconfirmed";
+  VLOG (2) << "Block data: " << blockData;
+
+  /* It is not guaranteed that we receive all attach/detach callbacks from
+     Game.  Thus it may happen that we have inconsistent data.  If the
+     detached block does not match our block queue, invalidate the state
+     instead of recording moves from an unaccepted detach.  */
+  if (blockQueue.empty () || blockQueue.back () != blockData["block"])
+    {
+      if (!blockQueue.empty ())
+        LOG (WARNING) << "Bad block queue detected, clearing out";
+      Invalidate ();
+      return;
+    }
+
+  blockQueue.pop_back ();
+
+  /* We want to insert moves from the detached block into our map of
+     known moves, so that we can process them in case they are later on still
+     in Xaya Core's mempool.  Group the moves by txid, as a single transaction
+     may have triggered multiple moves.  The grouped values use the same
+     representation as ProcessTx and AddMoveOrMoves expect: either a single
+     move object or an array of move objects sharing the same txid.  */
   std::map<uint256, Json::Value> grouped;
   for (const auto& mv : mvArray)
     {
@@ -239,26 +266,6 @@ PendingMoveProcessor::ProcessDetachedBlock (const GameStateData& state,
 
   for (const auto& entry : grouped)
     pending.emplace (entry.first, entry.second);
-
-  VLOG (1)
-      << "Updating pending state for detached block "
-      << blockData["block"]["hash"].asString () << ": "
-      << mvArray.size () << " moves unconfirmed";
-  VLOG (2) << "Block data: " << blockData;
-
-  /* It is not guaranteed that we receive all attach/detach callbacks from
-     Game.  Thus it may happen that we have inconsistent data, in which case
-     we just clear it.  */
-  if (!blockQueue.empty ())
-    {
-      if (blockQueue.back () == blockData["block"])
-        blockQueue.pop_back ();
-      else
-        {
-          LOG (WARNING) << "Bad block queue detected, clearing out";
-          blockQueue.clear ();
-        }
-    }
 
   Reset (state);
 }

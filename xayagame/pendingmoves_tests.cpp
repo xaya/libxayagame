@@ -313,6 +313,59 @@ TEST_F (PendingMovesTests, DetachedBlockGroupedMoves)
   })"));
 }
 
+TEST_F (PendingMovesTests, Invalidate)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+
+  SetMempool ({"a"});
+  proc.ProcessTx ("state", MoveJson ("foo", "a"));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "state",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"]
+      }
+  })"));
+
+  /* Invalidation clears the current pending state and block queue, but keeps
+     the known txids so that they can be rebuilt on the next attach.  */
+  proc.Invalidate ();
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+
+  proc.ProcessAttachedBlock ("new", BlockJson (11, {}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "new",
+    "height": 11,
+    "names":
+      {
+        "foo": ["a"]
+      }
+  })"));
+}
+
+TEST_F (PendingMovesTests, DetachedBlockMismatchWithMoves)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+  proc.ProcessAttachedBlock ("", BlockJson (11, {}));
+
+  const std::string txid = SHA256::Hash ("mismatch").ToHex ();
+  auto mv1 = MoveJson ("foo", "m");
+  mv1["txid"] = txid;
+  auto mv2 = MoveJson ("bar", "n");
+  mv2["txid"] = txid;
+
+  SetMempool ({"mismatch"});
+  proc.ProcessDetachedBlock ("old", BlockJson (15, {mv1, mv2}));
+
+  /* The detached block does not match our block queue, so the pending state
+     must be invalidated and the moves must not be recorded.  */
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+
+  proc.ProcessAttachedBlock ("after", BlockJson (16, {}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+}
+
 TEST_F (PendingMovesTests, ArrayMove)
 {
   proc.ProcessAttachedBlock ("", BlockJson (10, {}));

@@ -2905,6 +2905,55 @@ TEST_F (PendingMoveUpdateTests, PendingMoves)
   })"));
 }
 
+TEST_F (PendingMoveUpdateTests, RejectedAttachInvalidatesPending)
+{
+  AttachBlock (g, BlockHash (11), Moves (""));
+  SetMempool ({"5"});
+  CallPendingMove (g, Moves ("a5")[0]);
+
+  ASSERT_EQ (proc.ToJson (), ParseJson (R"({
+    "state": "",
+    "height": 11,
+    "a": "5"
+  })"));
+
+  /* Make a reinitialisation detect that storage is already at the daemon
+     tip, so that the game ends up UP_TO_DATE again despite the rejected
+     attach.  */
+  mockXayaServer->SetBestBlock (11, BlockHash (11));
+  CallBlockAttach (g, NO_REQ_TOKEN, BlockHash (10), BlockHash (12), 12,
+                   Moves ("b5"), NO_SEQ_MISMATCH);
+
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  EXPECT_EQ (proc.ToJson (), ParseJson ("{}"));
+}
+
+TEST_F (PendingMoveUpdateTests, RejectedDetachInvalidatesPending)
+{
+  AttachBlock (g, BlockHash (11), Moves (""));
+  AttachBlock (g, BlockHash (12), Moves (""));
+  SetMempool ({"5"});
+  CallPendingMove (g, Moves ("a5")[0]);
+
+  ASSERT_EQ (proc.ToJson (), ParseJson (R"({
+    "state": "",
+    "height": 12,
+    "a": "5"
+  })"));
+
+  /* Losing the undo data rejects the detach and triggers a reinitialisation
+     back to the genesis state.  */
+  storage.BeginTransaction ();
+  storage.ReleaseUndoData (BlockHash (12));
+  storage.CommitTransaction ();
+  GameTestFixture::CallBlockDetach (g, NO_REQ_TOKEN,
+                                    BlockHash (11), BlockHash (12), 12,
+                                    Moves ("b5"), NO_SEQ_MISMATCH);
+
+  EXPECT_EQ (GetState (g), State::UP_TO_DATE);
+  EXPECT_EQ (proc.ToJson (), ParseJson ("{}"));
+}
+
 TEST_F (PendingMoveUpdateTests, BlockAttach)
 {
   SetMempool ({"y"});
