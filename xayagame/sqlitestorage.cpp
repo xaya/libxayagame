@@ -654,10 +654,10 @@ SQLiteDatabase::PrepareRo (const std::string& sql) const
      before inserting into the map of course).  */
 
   sqlite3_stmt* stmt = nullptr;
-  CHECK_EQ (sqlite3_prepare_v2 (db, sql.c_str (), sql.size () + 1,
-                                &stmt, nullptr),
+  CHECK_EQ (sqlite3_prepare_v2 (db, sql.c_str (), -1, &stmt, nullptr),
             SQLITE_OK)
       << "Failed to prepare SQL statement";
+  CHECK (stmt != nullptr) << "SQL contains no statement";
 
   auto entry = std::make_unique<CachedStatement> (stmt);
   entry->used.test_and_set ();
