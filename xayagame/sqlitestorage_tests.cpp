@@ -220,6 +220,37 @@ TEST_F (SQLiteStatementTests, Reset)
   ASSERT_FALSE (stmt.Step ());
 }
 
+TEST_F (SQLiteStatementTests, ReleaseResetsAndClearsBindings)
+{
+  {
+    auto stmt = db.PrepareRo ("SELECT ?1");
+    stmt.Bind<std::string> (1, "foo");
+    ASSERT_TRUE (stmt.Step ());
+    EXPECT_EQ (stmt.Get<std::string> (0), "foo");
+  }
+
+  auto stmt = db.PrepareRo ("SELECT ?1");
+  ASSERT_TRUE (stmt.Step ());
+  EXPECT_TRUE (stmt.IsNull (0));
+  ASSERT_FALSE (stmt.Step ());
+}
+
+TEST_F (SQLiteStatementTests, MoveActiveStatement)
+{
+  auto stmt = db.PrepareRo ("SELECT ?1");
+  stmt.Bind<std::string> (1, "foo");
+  ASSERT_TRUE (stmt.Step ());
+
+  auto moved = std::move (stmt);
+  EXPECT_EQ (moved.Get<std::string> (0), "foo");
+  ASSERT_FALSE (moved.Step ());
+
+  stmt = db.PrepareRo ("SELECT 42");
+  ASSERT_TRUE (stmt.Step ());
+  EXPECT_EQ (stmt.Get<int> (0), 42);
+  ASSERT_FALSE (stmt.Step ());
+}
+
 TEST_F (SQLiteStatementTests, ConcurrentStatementUse)
 {
   /* In this test, we ensure that the statement cache is able to handle

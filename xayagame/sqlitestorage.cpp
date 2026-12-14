@@ -44,13 +44,19 @@ SQLiteDatabase::Statement::Statement (Statement&& o)
 SQLiteDatabase::Statement&
 SQLiteDatabase::Statement::operator= (Statement&& o)
 {
-  Clear ();
+  if (this != &o)
+    {
+      Clear ();
 
-  db = o.db;
-  o.db = nullptr;
+      db = o.db;
+      o.db = nullptr;
 
-  entry = o.entry;
-  o.entry = nullptr;
+      entry = o.entry;
+      o.entry = nullptr;
+
+      steps = o.steps;
+      o.steps = 0;
+    }
 
   return *this;
 }
@@ -63,14 +69,21 @@ SQLiteDatabase::Statement::~Statement ()
 void
 SQLiteDatabase::Statement::Clear ()
 {
-  if (entry != nullptr)
-    {
-      VLOG (2) << "Releasing cached SQL statement at " << entry;
-      /* Make sure to reset the statement also, so that no open cursor
-         remains in case it was not stepped to completion.  */
-      Reset ();
-      entry->used.clear ();
-    }
+  if (entry == nullptr)
+    return;
+
+  VLOG (2) << "Releasing cached SQL statement at " << entry;
+
+  /* Make sure to reset the statement so that no open cursor remains in
+     case it was not stepped to completion, and clear bindings so that
+     bound text/blob data is not retained in the cache.  */
+  Reset ();
+  CHECK_EQ (sqlite3_clear_bindings (**this), SQLITE_OK);
+
+  entry->used.clear ();
+
+  db = nullptr;
+  entry = nullptr;
 }
 
 sqlite3_stmt*
@@ -626,12 +639,13 @@ SQLiteDatabase::PrepareRo (const std::string& sql) const
       if (!it->second->used.test_and_set ())
         {
           VLOG (2) << "Reusing cached SQL statement at " << it->second.get ();
-          CHECK_EQ (sqlite3_clear_bindings (it->second->stmt), SQLITE_OK);
+          /* The statement is Clear'ed before it becomes available to be
+             picked up, so it is already all cleaned up.  As a proxy for
+             double-checking this, we verify that there is no open cursor
+             (it is not easy to verify e.g. no bindings in the same way).  */
+          CHECK (!sqlite3_stmt_busy (it->second->stmt));
 
-          auto res = Statement (*this, *it->second);
-          res.Reset ();
-
-          return res;
+          return Statement (*this, *it->second);
         }
   }
 
