@@ -702,7 +702,7 @@ SupplyStreamingInputData (void* pIn, void* pData, int* pnData)
   const size_t remaining = ctx.data.size () - ctx.offset;
   const size_t toPass = std::min (remaining, static_cast<size_t> (*pnData));
 
-  *pnData = toPass;
+  *pnData = static_cast<int> (toPass);
   std::copy (&ctx.data[ctx.offset], &ctx.data[ctx.offset + toPass],
              static_cast<char*> (pData));
   ctx.offset += toPass;
@@ -736,8 +736,10 @@ SQLiteGame::ProcessBackwardsInternal (const GameStateData& newState,
 
   database->GetDatabase ().AccessDatabase ([&inverted] (sqlite3* db)
     {
-      CHECK_EQ (sqlite3changeset_apply (db, inverted.size (), inverted.data (),
-                                        nullptr, &AbortOnConflict, nullptr),
+      StreamingInputContext applyInput(inverted);
+      CHECK_EQ (sqlite3changeset_apply_strm (db, &SupplyStreamingInputData,
+                                             &applyInput, nullptr,
+                                             &AbortOnConflict, nullptr),
                 SQLITE_OK)
           << "Failed to apply undo changeset";
     });
