@@ -512,6 +512,18 @@ TEST_F (StateInitialisationTests, ErrorHandling)
   ExpectState ({{"domob", "hello world"}, {"foo", "bar"}});
 }
 
+TEST_F (StateInitialisationTests, IncompleteInstanceState)
+{
+  InitialiseState (game, rules);
+
+  Json::Value state(Json::objectValue);
+  state["state"] = "up-to-date";
+  state["blockhash"] = GenesisHash ().ToHex ();
+  /* The "height" field may be missing, if the lookup failed.  */
+
+  EXPECT_NO_THROW (rules.InstanceStateChanged (state));
+}
+
 /* ************************************************************************** */
 
 using GameStateStringTests = SQLiteGameTests<ChatGame>;

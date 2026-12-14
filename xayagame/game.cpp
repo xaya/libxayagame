@@ -893,22 +893,22 @@ Game::UnlockedGetInstanceStateJson (uint256& hash, unsigned& height) const
     res["version"] = versionString;
 
   /* Getting the height for the hash value might throw, if we revert
-     back to Xaya RPC and that is down.  We want to handle this case
-     gracefully, so we can detect and recover from a temporarily
-     down Xaya Core.  This code might be called in that case e.g.
-     to actually check the GSP state, so it should not crash.  */
+     back to Xaya RPC and that is down.  In that case return a partial
+     state without the height; callers must handle the missing field.  */
+  hash.SetNull ();
   try
     {
       if (!storage->GetCurrentBlockHashWithHeight (hash, height))
-        {
-          hash.SetNull ();
-          return res;
-        }
+        return res;
     }
   catch (const std::exception& exc)
     {
-      LOG (ERROR) << "Exception getting block hash and height: " << exc.what ();
-      hash.SetNull ();
+      LOG (WARNING) << "Failed to get block height: " << exc.what ();
+
+      CHECK (!hash.IsNull ())
+          << "Height lookup failed without a current block hash";
+      res["blockhash"] = hash.ToHex ();
+
       return res;
     }
 
@@ -943,6 +943,18 @@ Game::NotifyInstanceStateChanged () const
   rules->InstanceStateChanged (state);
   {
     std::lock_guard<std::mutex> lock(mutNullState);
+
+    /* Do not cache a state that has a block hash but no height.  Otherwise
+       getnullstate would keep returning the incomplete entry even after a
+       later GetCurrentJsonState call recovers the height.  */
+    if (state.isMember ("blockhash") && !state.isMember ("height"))
+      {
+        VLOG (1) << "Clearing cached instance 'null' state due to missing"
+                    " height";
+        cachedNullState = Json::Value ();
+        return;
+      }
+
     VLOG (1) << "Updating cached instance 'null' state:\n" << state;
     cachedNullState = state;
   }
@@ -959,7 +971,7 @@ Game::GetCustomStateData (
   unsigned height;
   auto res = UnlockedGetInstanceStateJson (hash, height);
 
-  if (hash.IsNull ())
+  if (hash.IsNull () || !res.isMember ("height"))
     return res;
 
   const GameStateData gameState = storage->GetCurrentGameState ();
@@ -1055,11 +1067,24 @@ Game::UnlockedPendingJsonState () const
   res["state"] = StateToString (state);
 
   uint256 hash;
+  hash.SetNull ();
   unsigned height;
-  if (storage->GetCurrentBlockHashWithHeight (hash, height))
+  try
     {
+      if (storage->GetCurrentBlockHashWithHeight (hash, height))
+        {
+          res["blockhash"] = hash.ToHex ();
+          res["height"] = height;
+        }
+    }
+  catch (const std::exception& exc)
+    {
+      LOG (WARNING)
+          << "Failed to get block height for pending state: " << exc.what ();
+
+      CHECK (!hash.IsNull ())
+          << "Height lookup failed without a current block hash";
       res["blockhash"] = hash.ToHex ();
-      res["height"] = height;
     }
 
   if (!cachedPendingJson)
@@ -1412,6 +1437,13 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
 
   if (targetBlock.IsNull ())
     {
+      const int daemonHeight = blockchainInfo["blocks"].asInt ();
+      if (daemonHeight == -1)
+        {
+          LOG (WARNING) << "Daemon tip is not available yet";
+          throw std::runtime_error ("Daemon tip is not available yet");
+        }
+
       const std::string bestHash = blockchainInfo["bestblockhash"].asString ();
       uint256 daemonBestHash;
       CHECK (daemonBestHash.FromHex (bestHash));
@@ -1459,8 +1491,13 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
      that there is no real error returned, but the server is not able to
      provide any step towards our target.  In this case, we also fail.  */
   const auto errValue = upd["error"];
-  if ((errValue.isBool () && errValue.asBool ())
-        || (currentHash.ToHex () == upd["toblock"].asString ()))
+  const bool isError = errValue.isBool () && errValue.asBool ();
+
+  uint256 responseTarget;
+  const bool responseTargetValid
+      = !isError && responseTarget.FromHex (upd["toblock"].asString ());
+
+  if (isError || (responseTargetValid && currentHash == responseTarget))
     {
       LOG (ERROR)
           << "Game blocks update request failed, resetting ZMQ connection...";
@@ -1476,7 +1513,8 @@ Game::SyncFromCurrentState (const Json::Value& blockchainInfo,
   state = State::CATCHING_UP;
   transactionManager.SetBatchSize (transactionBatchSize);
 
-  CHECK (catchingUpTarget.FromHex (upd["toblock"].asString ()));
+  CHECK (responseTargetValid);
+  catchingUpTarget = responseTarget;
   reqToken = upd["reqtoken"].asString ();
 }
 
@@ -1525,12 +1563,24 @@ Game::ReinitialiseState ()
         }
       CHECK_GE (genesisHeight, 0);
 
+      /* A height of -1 is used by Xaya X to indicate that it does not
+         have an indexed tip yet.  Treat this like being before genesis,
+         waiting for a usable height.  */
+      const int daemonHeight = data["blocks"].asInt ();
+      if (daemonHeight == -1)
+        {
+          LOG (INFO) << "Daemon block height is unavailable, waiting";
+          state = State::PREGENESIS;
+          return;
+        }
+      CHECK_GE (daemonHeight, 0);
+
       /* If the current block height in the daemon is not yet the game's
          genesis height, simply wait for the genesis hash to be attached.  */
-      if (data["blocks"].asUInt () < static_cast<unsigned> (genesisHeight))
+      if (daemonHeight < genesisHeight)
         {
           LOG (INFO)
-              << "Block height " << data["blocks"].asInt ()
+              << "Block height " << daemonHeight
               << " is before the genesis height " << genesisHeight;
           state = State::PREGENESIS;
           return;

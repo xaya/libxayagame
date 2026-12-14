@@ -57,10 +57,10 @@ private:
    *
    * PREGENESIS:  The core daemon is currently (or when the state was last
    * checked) synced to a block height below the initial state provided by
-   * the GameLogic.  There is no current game state, and we wait until the
-   * core daemon reaches the game's "genesis" block -- at that point, the
-   * initial game state will be written as current and the state is changed
-   * to OUT_OF_SYNC.
+   * the GameLogic, or it does not report a usable tip height (-1).  There is
+   * no current game state, and we wait until the core daemon reaches the
+   * game's "genesis" block -- at that point, the initial game state will be
+   * written as current and the state is changed to OUT_OF_SYNC.
    *
    * OUT_OF_SYNC:  We have a current game state, but it is not (necessarily)
    * the current blockchain tip in the daemon.  This state occurs only briefly,
@@ -294,7 +294,8 @@ private:
    * Cached result of the last GetNullJsonState-equivalent computation, i.e.
    * the instance state JSON (gameid, chain, state, blockhash, height).
    * Updated in NotifyInstanceStateChanged while mut is held.  Empty until
-   * the first call to NotifyInstanceStateChanged.
+   * the first call to NotifyInstanceStateChanged, and cleared if the state
+   * is incomplete (blockhash present but height missing).
    *
    * We use a cache here to provide fast, unblocked (on main game lock)
    * access to getnullstate, e.g. for state polling, which works well
@@ -443,8 +444,8 @@ private:
    * in other places.  Expects the caller to hold the mut lock.
    *
    * Returns also the current block hash and height if it can be retrieved.
-   * Might return the hash as null if it cannot be retrieved (e.g. due to
-   * an RPC exception from the blockchain node).
+   * If the height lookup fails, the block hash is still returned and the
+   * height member is omitted.  Callers must handle the missing height.
    */
   Json::Value UnlockedGetInstanceStateJson (uint256& hash,
                                             unsigned& height) const;

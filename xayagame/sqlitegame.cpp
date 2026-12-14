@@ -813,9 +813,18 @@ SQLiteGame::InstanceStateChanged (const Json::Value& state)
   uint256 hash;
   if (database->GetCurrentBlockHash (hash))
     {
+      const auto& heightVal = state["height"];
+      if (!heightVal.isUInt64 ())
+        {
+          LOG (WARNING)
+              << "Missing height in up-to-date instance state, clearing"
+                 " state snapshot";
+          stateSnapshot->Clear ();
+          return;
+        }
+
       CHECK_EQ (hash.ToHex (), state["blockhash"].asString ());
-      CHECK (state.isMember ("height"));
-      height = state["height"].asUInt64 ();
+      height = heightVal.asUInt64 ();
 
       const auto state = database->GetCurrentGameState ();
       EnsureCurrentState (state);

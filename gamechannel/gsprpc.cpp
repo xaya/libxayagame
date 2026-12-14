@@ -75,7 +75,7 @@ ChannelGspRpcServer::DefaultGetChannel (const Game& g, ChannelGame& chg,
     throw jsonrpc::JsonRpcException (jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS,
                                      "channel ID is not a valid uint256");
 
-  return chg.GetCustomStateData (g, "channel",
+  Json::Value res = chg.GetCustomStateData (g, "channel",
     [&chg, &id] (const SQLiteDatabase& db)
       {
         ChannelsTable tbl(const_cast<SQLiteDatabase&> (db));
@@ -89,6 +89,17 @@ ChannelGspRpcServer::DefaultGetChannel (const Game& g, ChannelGame& chg,
 
         return ChannelToGameStateJson (*h, chg.GetBoardRules ());
       });
+
+  /* If the GSP has a current block but cannot determine its height, do not
+     return an incomplete reply.  The channel feeder handles RPC errors by
+     retrying without advancing its last known block.  */
+  if (res.isMember ("blockhash")
+        && (!res.isMember ("height") || !res["height"].isUInt ()))
+    throw jsonrpc::JsonRpcException (
+        jsonrpc::Errors::ERROR_RPC_INTERNAL_ERROR,
+        "Block height is unavailable");
+
+  return res;
 }
 
 std::unique_ptr<RpcServerInterface>

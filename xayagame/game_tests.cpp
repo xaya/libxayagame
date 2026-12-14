@@ -976,6 +976,16 @@ TEST_F (InitialStateTests, BeforeGenesis)
   EXPECT_FALSE (storage.GetCurrentBlockHash (hash));
 }
 
+TEST_F (InitialStateTests, UnavailableHeightBeforeGenesis)
+{
+  mockXayaServer->SetBestBlock (-1, BlockHash (0));
+  ReinitialiseState (g);
+  EXPECT_EQ (GetState (g), State::PREGENESIS);
+
+  uint256 hash;
+  EXPECT_FALSE (storage.GetCurrentBlockHash (hash));
+}
+
 TEST_F (InitialStateTests, AfterGenesis)
 {
   Json::Value upd(Json::objectValue);
@@ -1157,6 +1167,37 @@ TEST_F (GetCurrentJsonStateTests, HeightResolvedViaRpc)
   EXPECT_EQ (state["blockhash"], GAME_GENESIS_HASH);
   EXPECT_EQ (state["height"].asInt (), 42);
   EXPECT_EQ (state["gamestate"]["state"], "");
+}
+
+TEST_F (GetCurrentJsonStateTests, HeightUnavailable)
+{
+  mockXayaServer->SetBestBlock (GAME_GENESIS_HEIGHT,
+                                TestGame::GenesisBlockHash ());
+  ReinitialiseState (g);
+
+  /* Use another game instance (but with the same underlying storage) so that
+     there is no cached height, and make the height lookup fail.  */
+  Game freshGame(GAME_ID);
+  TestGame freshRules;
+  ConnectToMockRpc (freshGame);
+  freshGame.SetStorage (storage);
+  freshGame.SetGameLogic (freshRules);
+  ReinitialiseState (freshGame);
+
+  EXPECT_CALL (*mockXayaServer, getblockheader (GAME_GENESIS_HASH))
+      .WillOnce (testing::Throw (jsonrpc::JsonRpcException (
+          jsonrpc::Errors::ERROR_RPC_INTERNAL_ERROR,
+          "Mocked getblockheader failure")));
+
+  const Json::Value state = freshGame.GetCurrentJsonState ();
+  EXPECT_EQ (state["gameid"], GAME_ID);
+  EXPECT_EQ (state["chain"], "main");
+  EXPECT_EQ (state["state"], "up-to-date");
+  EXPECT_EQ (state["blockhash"], GAME_GENESIS_HASH);
+  EXPECT_FALSE (state.isMember ("height"));
+  /* The game-state callback has height as one argument, so we cannot extract
+     the game state in case the height is unavailable.  */
+  EXPECT_FALSE (state.isMember ("gamestate"));
 }
 
 TEST_F (GetCurrentJsonStateTests, NullStateUnblocked)
