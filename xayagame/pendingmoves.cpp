@@ -41,7 +41,15 @@ public:
     CHECK (proc.ctx == nullptr);
     CHECK (blk.isObject ());
     proc.ctx = std::make_unique<CurrentState> (s, blk);
-    proc.BeginReadContext ();
+    try
+      {
+        proc.BeginReadContext ();
+      }
+    catch (...)
+      {
+        proc.ctx.reset ();
+        throw;
+      }
   }
 
   /**

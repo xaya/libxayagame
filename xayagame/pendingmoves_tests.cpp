@@ -12,6 +12,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <stdexcept>
+
 namespace xaya
 {
 namespace
@@ -37,6 +39,9 @@ private:
    */
   Json::Value data;
 
+  /** Whether BeginReadContext() throws.  */
+  bool throwInBegin = false;
+
 protected:
 
   void
@@ -44,6 +49,13 @@ protected:
   {
     data = Json::Value (Json::objectValue);
     data["names"] = Json::Value (Json::objectValue);
+  }
+
+  void
+  BeginReadContext () override
+  {
+    if (throwInBegin)
+      throw std::runtime_error ("BeginReadContext failed");
   }
 
   void
@@ -69,6 +81,12 @@ public:
     : data(Json::objectValue)
   {
     data["names"] = Json::Value (Json::objectValue);
+  }
+
+  void
+  SetThrowInBegin (const bool v)
+  {
+    throwInBegin = v;
   }
 
   Json::Value
@@ -407,6 +425,31 @@ TEST_F (PendingMovesTests, DetachedBlockQueueMismatch)
   proc.ProcessDetachedBlock ("old", BlockJson (15, {}));
   proc.ProcessTx ("old", MoveJson ("foo", "a"));
   EXPECT_EQ (proc.ToJson (), ParseJson (R"({"names": {}})"));
+}
+
+TEST_F (PendingMovesTests, BeginReadContextThrows)
+{
+  /* Establish an initial block so that a read context will be set up for
+     subsequent pending moves.  */
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+
+  proc.SetThrowInBegin (true);
+  EXPECT_THROW (proc.ProcessTx ("state", MoveJson ("foo", "a")),
+                std::runtime_error);
+
+  /* The failed context must have been unwound, so the next operation can
+     establish a fresh read context.  */
+  proc.SetThrowInBegin (false);
+  proc.ProcessTx ("state", MoveJson ("foo", "b"));
+
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "state",
+    "height": 10,
+    "names":
+      {
+        "foo": ["b"]
+      }
+  })"));
 }
 
 TEST_F (PendingMovesTests, BlockQueuePruning)
