@@ -201,16 +201,18 @@ template <>
   SQLiteDatabase::Statement::Bind<std::string> (const int ind,
                                                 const std::string& val)
 {
-  CHECK_EQ (sqlite3_bind_text (**this, ind, val.data (), val.size (),
-                               SQLITE_TRANSIENT),
+  CHECK_EQ (sqlite3_bind_text64 (**this, ind, val.data (),
+                                 static_cast<sqlite3_uint64> (val.size ()),
+                                 SQLITE_TRANSIENT, SQLITE_UTF8),
             SQLITE_OK);
 }
 
 void
 SQLiteDatabase::Statement::BindBlob (const int ind, const std::string& val)
 {
-  CHECK_EQ (sqlite3_bind_blob (**this, ind, val.data (), val.size (),
-                               SQLITE_TRANSIENT),
+  CHECK_EQ (sqlite3_bind_blob64 (**this, ind, val.data (),
+                                 static_cast<sqlite3_uint64> (val.size ()),
+                                 SQLITE_TRANSIENT),
             SQLITE_OK);
 }
 
