@@ -214,11 +214,31 @@ PendingMoveProcessor::ProcessDetachedBlock (const GameStateData& state,
      in Xaya Core's mempool.  */
   const auto& mvArray = blockData["moves"];
   CHECK (mvArray.isArray ());
+
+  /* Group the moves by txid, as a single transaction may have triggered
+     multiple moves.  The grouped values use the same representation as
+     ProcessTx and AddMoveOrMoves expect: either a single move object or
+     an array of move objects sharing the same txid.  */
+  std::map<uint256, Json::Value> grouped;
   for (const auto& mv : mvArray)
     {
       const uint256 txid = GetMoveTxid (mv);
-      pending.emplace (txid, mv);
+      const auto it = grouped.find (txid);
+      if (it == grouped.end ())
+        grouped.emplace (txid, mv);
+      else if (it->second.isArray ())
+        it->second.append (mv);
+      else
+        {
+          Json::Value arr(Json::arrayValue);
+          arr.append (it->second);
+          arr.append (mv);
+          it->second = std::move (arr);
+        }
     }
+
+  for (const auto& entry : grouped)
+    pending.emplace (entry.first, entry.second);
 
   VLOG (1)
       << "Updating pending state for detached block "

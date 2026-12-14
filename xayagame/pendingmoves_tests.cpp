@@ -276,6 +276,43 @@ TEST_F (PendingMovesTests, DetachedBlock)
   })"));
 }
 
+TEST_F (PendingMovesTests, DetachedBlockGroupedMoves)
+{
+  proc.ProcessAttachedBlock ("", BlockJson (10, {}));
+  proc.ProcessAttachedBlock ("", BlockJson (11, {}));
+
+  const std::string txid = SHA256::Hash ("grouped").ToHex ();
+  auto mv1 = MoveJson ("foo", "a");
+  mv1["txid"] = txid;
+  auto mv2 = MoveJson ("bar", "b");
+  mv2["txid"] = txid;
+
+  SetMempool ({"grouped"});
+  proc.ProcessDetachedBlock ("old", BlockJson (11, {mv1, mv2}));
+
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "old",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"],
+        "bar": ["b"]
+      }
+  })"));
+
+  /* The grouped transaction is already known and should be ignored.  */
+  proc.ProcessTx ("old", MoveJson ("grouped", {{"foo", "a"}, {"bar", "b"}}));
+  EXPECT_EQ (proc.ToJson (), ParseJson (R"({
+    "confirmed": "old",
+    "height": 10,
+    "names":
+      {
+        "foo": ["a"],
+        "bar": ["b"]
+      }
+  })"));
+}
+
 TEST_F (PendingMovesTests, ArrayMove)
 {
   proc.ProcessAttachedBlock ("", BlockJson (10, {}));
