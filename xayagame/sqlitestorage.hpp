@@ -356,7 +356,8 @@ private:
   {}
 
   /**
-   * Releases the statement referred to and sets it to null.
+   * Resets the statement, clears its bindings and releases it, setting
+   * this instance to null.
    */
   void Clear ();
 

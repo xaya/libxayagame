@@ -8,6 +8,8 @@
 
 #include <cstring>
 #include <exception>
+#include <new>
+#include <stdexcept>
 
 namespace xaya
 {
@@ -566,15 +568,46 @@ namespace
 {
 
 /**
+ * Runs a streaming SQLite callback body, translating any C++ exceptions
+ * into SQLite error codes so that they do not cross the C callback boundary.
+ */
+template <typename Fcn>
+  int
+  RunStreamingCallback (const Fcn& fcn)
+{
+  try
+    {
+      fcn ();
+    }
+  catch (const std::bad_alloc&)
+    {
+      return SQLITE_NOMEM;
+    }
+  catch (const std::length_error&)
+    {
+      return SQLITE_TOOBIG;
+    }
+  catch (const std::exception& exc)
+    {
+      LOG (ERROR) << "Exception in SQLite streaming callback: " << exc.what ();
+      return SQLITE_ERROR;
+    }
+
+  return SQLITE_OK;
+}
+
+/**
  * Callback function for streaming SQLite session methods that accepts
  * output data, and appends them to UndoData (std::string).
  */
 int
 AppendStreamingOutputData (void* pOut, const void* pData, const int nData)
 {
-  std::string& str = *static_cast<std::string*> (pOut);
-  str.append (static_cast<const char*> (pData), nData);
-  return SQLITE_OK;
+  return RunStreamingCallback ([&] ()
+    {
+      std::string& str = *static_cast<std::string*> (pOut);
+      str.append (static_cast<const char*> (pData), nData);
+    });
 }
 
 /**
@@ -694,20 +727,21 @@ struct StreamingInputContext
 int
 SupplyStreamingInputData (void* pIn, void* pData, int* pnData)
 {
-  StreamingInputContext& ctx = *static_cast<StreamingInputContext*> (pIn);
+  return RunStreamingCallback ([&] ()
+    {
+      StreamingInputContext& ctx = *static_cast<StreamingInputContext*> (pIn);
 
-  CHECK_LE (ctx.offset, ctx.data.size ());
-  CHECK_GE (*pnData, 0);
+      CHECK_LE (ctx.offset, ctx.data.size ());
+      CHECK_GE (*pnData, 0);
 
-  const size_t remaining = ctx.data.size () - ctx.offset;
-  const size_t toPass = std::min (remaining, static_cast<size_t> (*pnData));
+      const size_t remaining = ctx.data.size () - ctx.offset;
+      const size_t toPass = std::min (remaining, static_cast<size_t> (*pnData));
 
-  *pnData = toPass;
-  std::copy (&ctx.data[ctx.offset], &ctx.data[ctx.offset + toPass],
-             static_cast<char*> (pData));
-  ctx.offset += toPass;
-
-  return SQLITE_OK;
+      *pnData = static_cast<int> (toPass);
+      std::copy (&ctx.data[ctx.offset], &ctx.data[ctx.offset + toPass],
+                 static_cast<char*> (pData));
+      ctx.offset += toPass;
+    });
 }
 
 } // anonymous namespace
@@ -736,8 +770,10 @@ SQLiteGame::ProcessBackwardsInternal (const GameStateData& newState,
 
   database->GetDatabase ().AccessDatabase ([&inverted] (sqlite3* db)
     {
-      CHECK_EQ (sqlite3changeset_apply (db, inverted.size (), inverted.data (),
-                                        nullptr, &AbortOnConflict, nullptr),
+      StreamingInputContext applyInput(inverted);
+      CHECK_EQ (sqlite3changeset_apply_strm (db, &SupplyStreamingInputData,
+                                             &applyInput, nullptr,
+                                             &AbortOnConflict, nullptr),
                 SQLITE_OK)
           << "Failed to apply undo changeset";
     });
