@@ -540,6 +540,59 @@ TEST_F (PersistentSQLiteStorageTests, ClearWithOnDiskFile)
   EXPECT_FALSE (storage.GetUndoData (hash, val));
 }
 
+TEST_F (PersistentSQLiteStorageTests, ClearFailsWithExternalWriter)
+{
+  SQLiteStorage storage(file.GetName ());
+  storage.Initialise ();
+
+  /* Hold an active write transaction on a separate connection.  */
+  SQLiteDatabase external(file.GetName (),
+                          SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+  external.Execute ("BEGIN IMMEDIATE");
+
+  EXPECT_DEATH (storage.Clear (), "Failed to obtain exclusive lock");
+
+  external.Execute ("ROLLBACK");
+}
+
+TEST_F (PersistentSQLiteStorageTests, ClearFailsWithExternalReader)
+{
+  class Storage : public SQLiteStorage
+  {
+
+  public:
+
+    using SQLiteStorage::SQLiteStorage;
+    using SQLiteStorage::GetDatabase;
+
+  };
+
+  Storage storage(file.GetName ());
+  storage.Initialise ();
+
+  /* Use rollback journaling, where BEGIN IMMEDIATE would only acquire a
+     RESERVED lock and would not conflict with active readers.  */
+  {
+    auto stmt = storage.GetDatabase ().Prepare (
+        "PRAGMA `journal_mode` = DELETE");
+    ASSERT_TRUE (stmt.Step ());
+    EXPECT_EQ (stmt.Get<std::string> (0), "delete");
+    ASSERT_FALSE (stmt.Step ());
+  }
+
+  SQLiteDatabase reader(file.GetName (), SQLITE_OPEN_READONLY);
+  reader.Execute ("BEGIN");
+  {
+    auto stmt = reader.PrepareRo ("SELECT COUNT(*) FROM `xayagame_current`");
+    ASSERT_TRUE (stmt.Step ());
+    ASSERT_FALSE (stmt.Step ());
+  }
+
+  EXPECT_DEATH (storage.Clear (), "Failed to obtain exclusive lock");
+
+  reader.Execute ("ROLLBACK");
+}
+
 TEST_F (PersistentSQLiteStorageTests, ReadOnlyRollbackJournal)
 {
   {
@@ -698,6 +751,31 @@ TEST_F (SQLiteStorageSnapshotTests, CloseWaitsForOutstandingSnapshots)
   clearJob->join ();
 
   ExpectDatabaseState (storage.GetDatabase (), "");
+}
+
+TEST_F (SQLiteStorageSnapshotTests, CloseCanBeRetriedAfterBusy)
+{
+  Storage storage(file.GetName ());
+  storage.Initialise ();
+
+  auto snapshot = storage.GetSnapshot ();
+  ASSERT_NE (snapshot, nullptr);
+
+  sqlite3_stmt* raw = nullptr;
+  snapshot->AccessDatabase ([&raw] (sqlite3* db)
+    {
+      ASSERT_EQ (sqlite3_prepare_v2 (db, "SELECT 1", -1, &raw, nullptr),
+                 SQLITE_OK);
+    });
+
+  /* The raw statement keeps the connection busy, so the snapshot transaction
+     is rolled back but closing fails.  */
+  EXPECT_THROW (snapshot->Close (), std::runtime_error);
+  ASSERT_EQ (sqlite3_finalize (raw), SQLITE_OK);
+
+  /* Retrying must not attempt a second ROLLBACK on the already-ended
+     snapshot transaction.  */
+  EXPECT_NO_THROW (snapshot->Close ());
 }
 
 TEST_F (SQLiteStorageSnapshotTests, StatementsMustAllBeDestructed)

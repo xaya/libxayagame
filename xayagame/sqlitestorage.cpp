@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <limits>
+#include <stdexcept>
 
 /**
  * The interval (in milliseconds) at which the database WAL file will
@@ -394,14 +395,15 @@ SQLiteErrorLogger (void* arg, const int errCode, const char* msg)
   LOG (ERROR) << "SQLite error (code " << errCode << "): " << msg;
 }
 
-} // anonymous namespace
+/** Flag guarding one-time initialization of the SQLite library.  */
+std::once_flag sqliteInitFlag;
 
-bool SQLiteDatabase::sqliteInitialised = false;
+} // anonymous namespace
 
 SQLiteDatabase::SQLiteDatabase (const std::string& file, const int flags)
   : filename(file)
 {
-  if (!sqliteInitialised)
+  std::call_once (sqliteInitFlag, [] ()
     {
       LOG (INFO)
           << "Using SQLite version " << SQLITE_VERSION
@@ -422,9 +424,7 @@ SQLiteDatabase::SQLiteDatabase (const std::string& file, const int flags)
         LOG (WARNING) << "Failed to set up SQLite error handler: " << rc;
       else
         LOG (INFO) << "Configured SQLite error handler";
-
-      sqliteInitialised = true;
-    }
+    });
 
   /* We open the database connection with full internal locking by SQLite
      to make sure everything is thread safe and we do not need to worry about
@@ -480,11 +480,15 @@ SQLiteDatabase::SQLiteDatabase (const std::string& file, const int flags)
     }
 }
 
-SQLiteDatabase::~SQLiteDatabase ()
+void
+SQLiteDatabase::Close ()
 {
+  if (db == nullptr)
+    return;
+
   WaitForSnapshots ();
 
-  if (parent != nullptr)
+  if (parent != nullptr && HasOpenSavepoints ())
     {
       LOG (INFO) << "Ending snapshot read transaction";
       PrepareRo ("ROLLBACK").Execute ();
@@ -498,13 +502,39 @@ SQLiteDatabase::~SQLiteDatabase ()
 
   ClearStatementCache ();
 
-  CHECK (db != nullptr);
   const int rc = sqlite3_close (db);
   if (rc != SQLITE_OK)
-    LOG (ERROR) << "Failed to close SQLite database";
+    {
+      std::ostringstream msg;
+      msg << "Failed to close SQLite database (code "
+          << rc << ")";
+      if (db != nullptr)
+        msg << ": " << sqlite3_errmsg (db);
+      throw std::runtime_error (msg.str ());
+    }
+
+  db = nullptr;
 
   if (parent != nullptr)
     parent->UnrefSnapshot ();
+}
+
+SQLiteDatabase::~SQLiteDatabase ()
+{
+  try
+    {
+      Close ();
+    }
+  catch (const std::exception& exc)
+    {
+      LOG (FATAL)
+          << "Failed to close SQLite database on destruction: " << exc.what ();
+    }
+  catch (...)
+    {
+      LOG (FATAL)
+          << "Unknown exception while closing SQLite database on destruction";
+    }
 }
 
 SQLiteDatabase::CachedStatement::~CachedStatement ()
@@ -797,6 +827,31 @@ SQLiteDatabase::WalCheckpoint ()
     }
 }
 
+void
+SQLiteDatabase::AcquireExclusiveLock ()
+{
+  CHECK (db != nullptr);
+
+  const int rcMode = sqlite3_exec (db, "PRAGMA `locking_mode` = EXCLUSIVE",
+                                   nullptr, nullptr, nullptr);
+  CHECK_EQ (rcMode, SQLITE_OK)
+      << "Failed to set SQLite exclusive locking mode";
+
+  const int rcLock = sqlite3_exec (db, "BEGIN EXCLUSIVE",
+                                   nullptr, nullptr, nullptr);
+  CHECK_EQ (rcLock, SQLITE_OK)
+      << "Failed to obtain exclusive lock on SQLite database";
+
+  /* End the transaction right away.  In exclusive locking mode, SQLite keeps
+     the exclusive lock on the database file until the connection is closed,
+     so this still guarantees exclusive access while avoiding an open
+     transaction if a later close fails.  */
+  const int rcRollback = sqlite3_exec (db, "ROLLBACK",
+                                       nullptr, nullptr, nullptr);
+  CHECK_EQ (rcRollback, SQLITE_OK)
+      << "Failed to end exclusive lock transaction";
+}
+
 /* ************************************************************************** */
 
 SQLiteStorage::~SQLiteStorage ()
@@ -826,6 +881,7 @@ SQLiteStorage::CloseDatabase ()
 {
   CHECK (db != nullptr);
   WaitForSnapshots ();
+  db->Close ();
   db.reset ();
 }
 
@@ -869,6 +925,11 @@ SQLiteStorage::Initialise ()
 void
 SQLiteStorage::Clear ()
 {
+  /* Ensure no libxayagame snapshots are still open before checking for
+     external users of the database.  */
+  WaitForSnapshots ();
+  GetDatabase ().AcquireExclusiveLock ();
+
   CloseDatabase ();
 
   if (filename == ":memory:")

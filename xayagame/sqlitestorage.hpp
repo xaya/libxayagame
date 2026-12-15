@@ -39,9 +39,6 @@ private:
   struct CachedStatement;
   class SnapshotGate;
 
-  /** Whether or not we have already initialised SQLite.  */
-  static bool sqliteInitialised;
-
   /**
    * Filename of the underlying SQLite file.  This is used to re-open it for
    * snapshots.
@@ -153,7 +150,17 @@ public:
   explicit SQLiteDatabase (const std::string& file, int flags);
 
   /**
-   * Closes the database connection.
+   * Closes the database connection explicitly.  This waits for outstanding
+   * snapshots, rolls them back as needed and closes the SQLite handle.  If
+   * closing the handle fails (for instance because a statement is still
+   * outstanding), an exception is thrown and the handle remains owned by this
+   * instance.
+   */
+  void Close ();
+
+  /**
+   * Closes the database connection.  If closing fails, this logs a fatal
+   * error (since destructors cannot throw).
    */
   ~SQLiteDatabase ();
 
@@ -217,6 +224,14 @@ public:
    * Performs an explicit WAL checkpoint.
    */
   void WalCheckpoint ();
+
+  /**
+   * Acquires an exclusive lock on the database and holds it until the
+   * connection is closed.  This CHECK-fails if another connection currently
+   * holds a conflicting lock.  Note that SQLite cannot detect other
+   * connections that are open but currently hold no lock.
+   */
+  void AcquireExclusiveLock ();
 
   /**
    * Blocks until no child snapshots are open, then returns a SnapshotGate
@@ -613,6 +628,16 @@ public:
    * and does not only delete from the tables that SQLiteStorage itself uses.
    * This ensures that all data, including about game states, that is stored
    * in the same database is removed consistently.
+   *
+   * This method requires exclusive, quiescent use of the database: callers
+   * must ensure that there are no other connections (in this process or in
+   * external processes), no outstanding statements or snapshots, and no
+   * concurrent operations on the database.  Before replacing the file, it
+   * tries to establish an exclusive SQLite lock and CHECK-fails if that is
+   * not possible.  External processes that have the database open but hold no
+   * active lock cannot be detected by SQLite and must be excluded by the
+   * caller.  Side-car files (WAL/SHM) are left to SQLite to clean up when the
+   * connection closes cleanly.
    */
   void Clear () override;
 
