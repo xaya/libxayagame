@@ -146,6 +146,15 @@ DecodeBase64 (const std::string& encoded, std::string& data)
       data.resize (data.size () - padding);
     }
 
+  /* Require the input to be the canonical encoding of the decoded data.
+     This in particular rejects non-zero padding bits that OpenSSL accepts
+     silently.  */
+  if (EncodeBase64 (data) != encoded)
+    {
+      LOG (ERROR) << "Base64 data is not in canonical form";
+      return false;
+    }
+
   return true;
 }
 
