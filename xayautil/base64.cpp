@@ -9,6 +9,7 @@
 #include <glog/logging.h>
 
 #include <cstddef>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -42,6 +43,12 @@ IsBase64Char (const char c)
 std::string
 EncodeBase64 (const std::string& data)
 {
+  /* EVP_EncodeBlock uses int for its input and output lengths.  Require that
+     both fit, i.e. that the base64 output length (four bytes per three input
+     bytes) does not exceed int.  */
+  CHECK_LE (data.size (),
+            (static_cast<size_t> (std::numeric_limits<int>::max ()) / 4) * 3);
+
   /* We need an upper bound on the length of the generated data, so that we
      can reserve a buffer large enough.  The output will be four bytes for
      every three in the input, plus newlines every 64 bytes, plus one NUL at
@@ -53,7 +60,8 @@ EncodeBase64 (const std::string& data)
   const int n
       = EVP_EncodeBlock (encoded.data (),
                          reinterpret_cast<const unsigned char*> (data.data ()),
-                         data.size ());
+                         static_cast<int> (data.size ()));
+  CHECK_GE (n, 0);
   CHECK_LE (n + 1, bufSize);
 
   /* Strip out all newline characters from the generated string.  */
@@ -68,6 +76,8 @@ EncodeBase64 (const std::string& data)
 bool
 DecodeBase64 (const std::string& encoded, std::string& data)
 {
+  CHECK_LE (encoded.size (), std::numeric_limits<int>::max ());
+
   if (encoded.size () % 4 != 0)
     {
       LOG (ERROR) << "Base64 data has invalid length " << encoded.size ();
@@ -117,7 +127,8 @@ DecodeBase64 (const std::string& encoded, std::string& data)
   const unsigned char* in
       = reinterpret_cast<const unsigned char*> (encoded.data ());
   unsigned char* out = reinterpret_cast<unsigned char*> (&data[0]);
-  const int n = EVP_DecodeBlock (out, in, encoded.size ());
+  const int n = EVP_DecodeBlock (out, in,
+                                 static_cast<int> (encoded.size ()));
   if (n == -1)
     {
       LOG (ERROR) << "OpenSSL base64 decode returned error";
