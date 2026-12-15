@@ -1,4 +1,4 @@
-// Copyright (C) 2019-2025 The Xaya developers
+// Copyright (C) 2019-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -52,6 +52,7 @@ protected:
   z_stream stream;
 
   BasicZlibStream ()
+    : outputSize(0), stream{}
   {
     stream.zalloc = Z_NULL;
     stream.zfree = Z_NULL;
@@ -95,7 +96,9 @@ protected:
         << "Can't shrink output buffer below what is already written";
 
     std::unique_ptr<char[]> newOutput(new char[sz]);
-    std::copy (output.get (), output.get () + alreadyWritten, newOutput.get ());
+    if (alreadyWritten > 0)
+      std::copy (output.get (), output.get () + alreadyWritten,
+                 newOutput.get ());
 
     outputSize = sz;
     output = std::move (newOutput);
