@@ -79,6 +79,12 @@ public:
  * must only contain alpha-numeric characters (0-9, a-z, A-Z).  "state" and
  * "move" are reserved for use with a game-specific BoardState and BoardMove
  * value, respectively.  Other values can be used for game-specific needs.
+ *
+ * Note that the framework does not independently guarantee any network
+ * separation in the signed message.  Games that need it must make sure
+ * that the identifiers used here distinguish the networks.  A channel ID
+ * based on txids may already provide that separation, but it is up to the
+ * game to ensure this is the case.
  */
 std::string GetChannelSignatureMessage (const std::string& gameId,
                                         const uint256& channelId,

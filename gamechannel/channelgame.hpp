@@ -181,6 +181,16 @@ public:
  * performed.  It can be the txid on Xaya Core, but should be something else
  * (e.g. a hash of the actual operation, like "bob joins") if a single
  * transaction can trigger multiple moves (e.g. on EVM chains).
+ *
+ * The game must ensure that a given reinit ID always corresponds to the
+ * same channel metadata and the same initial board state, even if the
+ * move it was derived from appears again after a reorg.  The rolling state
+ * enforces that (byte-for-byte identical initial states; state proofs use
+ * ParsedBoardState::Equals() which can be a looser notion of equality
+ * depending on the game).  If the game can't guarantee that, it needs its
+ * own reinit ID derivation mechanism, as the mvid-based hashing here only
+ * guarantees uniqueness of the ID itself, not stability of what it
+ * identifies.
  */
 void UpdateMetadataReinit (const uint256& mvid, proto::ChannelMetadata& meta);
 
