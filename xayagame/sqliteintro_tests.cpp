@@ -74,6 +74,14 @@ protected:
     )");
     stmt.Bind (1, std::string ("x\0y", 3));
     stmt.Execute ();
+
+    /* Insert the same bytes as a real BLOB, to check that TEXT and BLOB
+       with identical content hash the same way.  */
+    stmt = db.Prepare (R"(
+      INSERT INTO `pk` (`foo`, `bar`, `blob`) VALUES (0, 1, ?1)
+    )");
+    stmt.BindBlob (1, std::string ("x\0y", 3));
+    stmt.Execute ();
   }
 
 };
@@ -171,18 +179,23 @@ TEST_F (SQLiteWriteAllTablesTests, GoldenData)
            << "  blob: DATA-SHA256 "
            << SHA256::Hash (std::string ("x\0y", 3)).ToHex () << "\n";
   expected << "\nRow 1:\n"
+           << "  foo: INTEGER 0\n"
+           << "  bar: INTEGER 1\n"
+           << "  blob: DATA-SHA256 "
+           << SHA256::Hash (std::string ("x\0y", 3)).ToHex () << "\n";
+  expected << "\nRow 2:\n"
            << "  foo: INTEGER 1\n"
            << "  bar: INTEGER 1\n"
            << "  blob: DATA-SHA256 " << SHA256::Hash ("abc").ToHex () << "\n";
-  expected << "\nRow 2:\n"
+  expected << "\nRow 3:\n"
            << "  foo: INTEGER 2\n"
            << "  bar: INTEGER 1\n"
            << "  blob: DATA-SHA256 " << SHA256::Hash ("").ToHex () << "\n";
-  expected << "\nRow 3:\n"
+  expected << "\nRow 4:\n"
            << "  foo: INTEGER 1\n"
            << "  bar: INTEGER 2\n"
            << "  blob: NULL\n";
-  expected << "\nRow 4:\n"
+  expected << "\nRow 5:\n"
            << "  foo: INTEGER 2\n"
            << "  bar: INTEGER 2\n"
            << "  blob: DATA-SHA256 " << SHA256::Hash ("123").ToHex () << "\n";

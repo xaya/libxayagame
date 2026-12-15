@@ -99,7 +99,7 @@ ChannelData::~ChannelData ()
 
   stmt.Bind (1, id);
   BindBlobProto (stmt, 2, metadata);
-  stmt.Bind (3, reinit);
+  stmt.BindBlob (3, reinit);
 
   if (GetLatestState () == reinit)
     stmt.BindNull (4);

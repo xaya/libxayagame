@@ -37,7 +37,16 @@ std::set<std::string> GetPrimaryKeyColumns (
 /**
  * Writes a deterministic "description" of the content of the given
  * table onto the output stream.  This will contain the table's schema
- * (from sqlite_master) as well as all content sorted by primary key.
+ * (from sqlite_master, as stored there) followed by all its rows.
+ *
+ * The row ordering is determined by ORDER BY over the primary key
+ * columns, in lexicographic order of their names.  Primary-key columns must
+ * be non-NULL and must uniquely order all rows under their declared column
+ * collations.
+ *
+ * TEXT and BLOB columns are written as their SHA-256 hash, and have the
+ * same representation for same data.  FLOAT columns are rejected with
+ * fatal error.
  *
  * The stream must support writing of strings, but nothing else is required.
  */
