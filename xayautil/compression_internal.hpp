@@ -1,4 +1,4 @@
-// Copyright (C) 2019-2025 The Xaya developers
+// Copyright (C) 2019-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -15,6 +15,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 
 namespace xaya
@@ -52,6 +53,7 @@ protected:
   z_stream stream;
 
   BasicZlibStream ()
+    : outputSize(0), stream{}
   {
     stream.zalloc = Z_NULL;
     stream.zfree = Z_NULL;
@@ -77,9 +79,10 @@ protected:
   void
   SetInput (const std::string& input)
   {
+    CHECK_LE (input.size (), std::numeric_limits<uInt>::max ());
     const Bytef* inputBuf = reinterpret_cast<const Bytef*> (input.data ());
     stream.next_in = const_cast<Bytef*> (inputBuf);
-    stream.avail_in = input.size ();
+    stream.avail_in = static_cast<uInt> (input.size ());
   }
 
   /**
@@ -90,18 +93,21 @@ protected:
   void
   SetOutputSize (const size_t sz)
   {
+    CHECK_LE (sz, std::numeric_limits<uInt>::max ());
     const size_t alreadyWritten = stream.total_out;
     CHECK_GE (sz, alreadyWritten)
         << "Can't shrink output buffer below what is already written";
 
     std::unique_ptr<char[]> newOutput(new char[sz]);
-    std::copy (output.get (), output.get () + alreadyWritten, newOutput.get ());
+    if (alreadyWritten > 0)
+      std::copy (output.get (), output.get () + alreadyWritten,
+                 newOutput.get ());
 
     outputSize = sz;
     output = std::move (newOutput);
 
     stream.next_out = reinterpret_cast<Bytef*> (output.get () + alreadyWritten);
-    stream.avail_out = outputSize - alreadyWritten;
+    stream.avail_out = static_cast<uInt> (outputSize - alreadyWritten);
   }
 
   /**
@@ -158,8 +164,10 @@ public:
     LOG (WARNING)
         << "Setting a dictionary for compression, this data will not"
            " be accepted by the consensus uncompress function";
+    CHECK_LE (dict.size (), std::numeric_limits<uInt>::max ());
     const Bytef* data = reinterpret_cast<const Bytef*> (dict.data ());
-    const auto res = deflateSetDictionary (&stream, data, dict.size ());
+    const auto res = deflateSetDictionary (&stream, data,
+                                           static_cast<uInt> (dict.size ()));
     CHECK_EQ (res, Z_OK)
         << "Set dictionary error " << res << ": " << GetError ();
   }
@@ -171,6 +179,8 @@ public:
   std::string
   Compress (const std::string& data)
   {
+    CHECK_LE (data.size (), std::numeric_limits<uInt>::max ());
+
     uInt dictLength;
     auto res = deflateGetDictionary (&stream, Z_NULL, &dictLength);
     CHECK_EQ (res, Z_OK)

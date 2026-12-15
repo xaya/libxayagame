@@ -1,4 +1,4 @@
-// Copyright (C) 2020 The Xaya developers
+// Copyright (C) 2020-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -7,6 +7,7 @@
 #include <glog/logging.h>
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <sstream>
 
 namespace xaya
@@ -101,6 +102,22 @@ TEST_F (JsonChiAmountTests, InvalidAmountFromJson)
     {
       int64_t a;
       EXPECT_FALSE (ChiAmountFromJson (ParseJson (str), a));
+    }
+}
+
+TEST_F (JsonChiAmountTests, NonFiniteAmountFromJson)
+{
+  const double values[] =
+    {
+      std::numeric_limits<double>::quiet_NaN (),
+      std::numeric_limits<double>::infinity (),
+      -std::numeric_limits<double>::infinity (),
+    };
+
+  for (const double d : values)
+    {
+      int64_t a;
+      EXPECT_FALSE (ChiAmountFromJson (Json::Value (d), a));
     }
 }
 

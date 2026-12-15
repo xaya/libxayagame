@@ -1,4 +1,4 @@
-// Copyright (C) 2020 The Xaya developers
+// Copyright (C) 2020-2026 The Xaya developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -43,9 +43,15 @@ ChiAmountFromJson (const Json::Value& val, int64_t& sat)
       LOG (ERROR) << "JSON value for amount is not double: " << val;
       return false;
     }
-  const double dval = val.asDouble () * COIN;
+  const double raw = val.asDouble ();
+  if (!std::isfinite (raw))
+    {
+      LOG (ERROR) << "Amount " << raw << " is not finite";
+      return false;
+    }
 
-  if (dval < 0.0 || dval > MAX_CHI_AMOUNT)
+  const double dval = raw * COIN;
+  if (!std::isfinite (dval) || dval < 0.0 || dval > MAX_CHI_AMOUNT)
     {
       LOG (ERROR) << "Amount " << (dval / COIN) << " is out of range";
       return false;

@@ -80,7 +80,7 @@ TEST_F (Base64Tests, InvalidDecode)
 {
   for (const std::string s : {"xyz", "ab.=", "====", "AAAA====", "AA=A", "A===",
                               "AAA\n", "AAA=\n", "    AAAA", "AAAA\n\n\n\n",
-                              "AAAA----"})
+                              "AAAA----", "AB==", "AAB="})
     {
       std::string decoded;
       EXPECT_FALSE (DecodeBase64 (s, decoded))
