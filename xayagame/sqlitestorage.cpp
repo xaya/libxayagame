@@ -111,6 +111,8 @@ bool
 SQLiteDatabase::Statement::Step ()
 {
   CHECK (db != nullptr) << "Statement has no associated database";
+  CHECK (!db->queryOnly || sqlite3_stmt_readonly (**this))
+      << "Statement writes to a query-only database:\n" << GetSql ();
 
   PerformanceTimer timer;
   const int rc = sqlite3_step (**this);
@@ -323,22 +325,14 @@ SQLiteDatabase::Statement::GetBlob (const int ind) const
 /* ************************************************************************** */
 
 SQLiteDatabase::QueryOnlyGuard::QueryOnlyGuard (SQLiteDatabase& d)
-  : db(d)
+  : db(d), oldValue(d.queryOnly)
 {
-  auto stmt = db.PrepareRo ("PRAGMA query_only");
-  CHECK (stmt.Step ());
-  oldValue = stmt.Get<bool> (0);
-  CHECK (!stmt.Step ());
-
-  db.Prepare ("PRAGMA query_only = 1").Execute ();
+  db.queryOnly = true;
 }
 
 SQLiteDatabase::QueryOnlyGuard::~QueryOnlyGuard ()
 {
-  /* PRAGMA statements do not support bound parameters, so we build the SQL
-     from the boolean previous value.  */
-  db.Prepare (std::string ("PRAGMA query_only = ") + (oldValue ? "1" : "0"))
-      .Execute ();
+  db.queryOnly = oldValue;
 }
 
 /* ************************************************************************** */
@@ -641,6 +635,7 @@ SQLiteDatabase::HasOpenSavepoints () const
 void
 SQLiteDatabase::Execute (const std::string& sql)
 {
+  CHECK (!queryOnly) << "Execute called on a query-only database:\n" << sql;
   AccessDatabase ([&sql] (sqlite3* h)
     {
       CHECK_EQ (sqlite3_exec (h, sql.c_str (), &ExpectNoResult,

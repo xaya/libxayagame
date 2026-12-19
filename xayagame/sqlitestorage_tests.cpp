@@ -235,6 +235,31 @@ TEST_F (SQLiteStatementTests, ReleaseResetsAndClearsBindings)
   ASSERT_FALSE (stmt.Step ());
 }
 
+TEST_F (SQLiteStatementTests, QueryOnlyGuard)
+{
+  auto stmt = db.Prepare ("INSERT INTO `test` (`int`) VALUES (42)");
+  stmt.Execute ();
+  stmt.Reset ();
+
+  {
+    SQLiteDatabase::QueryOnlyGuard guard (db);
+    {
+      SQLiteDatabase::QueryOnlyGuard inner (db);
+      auto ro = db.PrepareRo ("SELECT COUNT(*) FROM `test`");
+      ASSERT_TRUE (ro.Step ());
+      EXPECT_EQ (ro.Get<int64_t> (0), 1);
+    }
+    EXPECT_DEATH (stmt.Execute (), "writes to a query-only database");
+    EXPECT_DEATH (db.Execute ("DELETE FROM `test`"),
+                  "Execute called on a query-only database");
+  }
+
+  /* The guard must not have expired the statement, as it would have
+     to be prepared again then.  */
+  stmt.Execute ();
+  EXPECT_EQ (sqlite3_stmt_status (*stmt, SQLITE_STMTSTATUS_REPREPARE, 0), 0);
+}
+
 TEST_F (SQLiteStatementTests, MoveActiveStatement)
 {
   auto stmt = db.PrepareRo ("SELECT ?1");
