@@ -68,7 +68,7 @@ private:
 
   /**
    * If true, Compute() attempts a write to the database.  This is used to
-   * verify that Compute is guarded by PRAGMA query_only.
+   * verify that Compute is guarded by QueryOnlyGuard.
    */
   bool writeOnRead = false;
 
@@ -300,9 +300,9 @@ TEST_F (SQLiteProcTests, ComputeIsReadOnly)
   proc.SetWriteOnRead (true);
 
   /* Without a snapshot, Compute runs on the main connection, which must be
-     guarded by PRAGMA query_only.  */
+     guarded by QueryOnlyGuard.  */
   EXPECT_DEATH (Process (BlockData (0, "zero"), false),
-                "Unexpected SQLite step result");
+                "writes to a query-only database");
 }
 
 TEST_F (SQLiteProcTests, ComputeGuardRestored)

@@ -1457,7 +1457,7 @@ TEST_F (UnblockedStateExtractionTests, WalCheckpointing)
 /**
  * Test game that attempts to write to the database from within the read-only
  * state-extraction callback GetStateAsJson.  This is used to verify that the
- * fallback to the main database connection is guarded with PRAGMA query_only.
+ * fallback to the main database connection is guarded with QueryOnlyGuard.
  *
  * The write can be disabled, which allows us to test that the guard is
  * properly restored after a read path.
@@ -1475,7 +1475,7 @@ protected:
   /**
    * Attempts a write to the database.  Note that we explicitly use PrepareRo,
    * to make clear that the SQLiteDatabase API itself does not prevent the
-   * write; only the query_only guard does.
+   * write; only the QueryOnlyGuard does.
    */
   void
   Write (const SQLiteDatabase& db) const
@@ -1512,9 +1512,9 @@ using ReadOnlyStateTests = SQLiteGameTests<WriteOnReadGame>;
 TEST_F (ReadOnlyStateTests, GameStateToJson)
 {
   /* Even though GetStateAsJson is meant to be read-only, a write must be
-     rejected by the query_only guard on the main database connection.  */
+     rejected by the QueryOnlyGuard on the main database connection.  */
   EXPECT_DEATH (ExpectState ({{"domob", "hello world"}, {"foo", "bar"}}),
-                "Unexpected SQLite step result");
+                "writes to a query-only database");
 }
 
 TEST_F (ReadOnlyStateTests, GuardRestored)
@@ -1555,7 +1555,7 @@ TEST_F (ReadOnlyCustomStateTests, FallbackIsReadOnly)
         )");
         stmt.Step ();
         return Json::Value ();
-      }), "Unexpected SQLite step result");
+      }), "writes to a query-only database");
 }
 
 TEST_F (ReadOnlyCustomStateTests, FallbackGuardRestored)
@@ -1906,7 +1906,7 @@ TEST_F (SQLitePendingMoveTests, Works)
 /**
  * Pending-move processor that attempts a write to the confirmed state from
  * within AddPendingMove.  This verifies that the read context established
- * around the callbacks enforces query_only on the main database connection.
+ * around the callbacks makes the main database connection query-only.
  */
 class WriteOnReadPendingMoves : public ChatPendingMoves
 {
@@ -1968,7 +1968,7 @@ TEST_F (ReadOnlyPendingMoveTests, ContextIsReadOnly)
   const auto moves = ChatGame::Moves ({{"foo", "baz"}});
   ASSERT_EQ (moves.size (), 1u);
   EXPECT_DEATH (CallPendingMove (game, moves[0]),
-                "Unexpected SQLite step result");
+                "writes to a query-only database");
 }
 
 /* ************************************************************************** */

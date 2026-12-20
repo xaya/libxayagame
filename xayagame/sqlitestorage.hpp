@@ -59,6 +59,12 @@ private:
    */
   bool walMode;
 
+  /**
+   * Whether statements that write to the database are refused at the
+   * moment.  This is controlled with QueryOnlyGuard.
+   */
+  std::atomic<bool> queryOnly{false};
+
   /** The "parent" database if this is a read-only snapshot.  */
   const SQLiteDatabase* parent = nullptr;
 
@@ -251,13 +257,18 @@ public:
   std::unique_ptr<SQLiteDatabase> GetSnapshot () const;
 
   /**
-   * RAII helper that enforces "PRAGMA query_only = 1" on a database connection
-   * for its entire lifetime, restoring the previous value when it goes out of
-   * scope.  This is used to make read paths that fall back to a main (writable)
-   * connection truly read-only.
+   * RAII helper that makes a database connection query-only for its entire
+   * lifetime, restoring the previous value when it goes out of scope.  This
+   * is used for read paths that fall back to a main (writable) connection.
    *
-   * Note that query_only is enforced by SQLite when a statement is executed,
-   * so it also covers statements retrieved from the database's statement cache.
+   * While the connection is query-only, Execute as well as stepping any
+   * Statement that writes to the database fail, so this also covers
+   * statements retrieved from the database's statement cache.  This is
+   * enforced by SQLiteDatabase and not by SQLite itself, so code that
+   * uses the raw database or statement handle is not covered.
+   *
+   * We do not use "PRAGMA query_only" for this, because changing it makes
+   * SQLite expire all prepared statements of the connection.
    */
   class QueryOnlyGuard
   {
@@ -267,8 +278,8 @@ public:
     /** The database connection whose mode is managed.  */
     SQLiteDatabase& db;
 
-    /** The value of PRAGMA query_only before the guard was constructed.  */
-    bool oldValue;
+    /** Whether the connection was query-only before the guard.  */
+    const bool oldValue;
 
   public:
 
